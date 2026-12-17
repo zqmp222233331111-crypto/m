@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -27,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
@@ -41,12 +44,15 @@ import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -58,6 +64,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -69,8 +76,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.AssistantConfig
 import com.example.data.LanguageCatalog
@@ -528,9 +538,16 @@ fun ConnectionsScreen(
     BackHandler { onBack() }
 
     val liaColors = LocalLiaColors.current
+    val context = LocalContext.current
     var geminiInput by remember(localKeys.geminiKey) { mutableStateOf(localKeys.geminiKey) }
     var groqInput by remember(localKeys.groqKeys) { mutableStateOf(localKeys.groqKeys) }
     var elevenInput by remember(localKeys.elevenLabsKey) { mutableStateOf(localKeys.elevenLabsKey) }
+
+    val openKeyPage: (String) -> Unit = { url ->
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -538,7 +555,7 @@ fun ConnectionsScreen(
             .background(liaColors.background)
             .statusBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(bottom = 112.dp),
+            .padding(bottom = 140.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(
@@ -555,47 +572,62 @@ fun ConnectionsScreen(
             )
 
             Text(
-                text = "Built-in Gemini AI works automatically. Optional keys added here are stored only on this phone.",
+                text = "LIA talks and chats with built-in AI or your own keys. Any keys you add are stored only on this phone.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = liaColors.textSecondary
             )
 
             // Gemini Key Card
+            val hasGeminiKey = localKeys.geminiKey.isNotBlank()
             ConnectionKeyCard(
                 title = "Voice - Gemini key",
-                description = "Built-in Firebase AI Logic is already Ready. Optionally store a personal key here.",
-                statusReady = true,
-                statusText = "Ready",
+                description = "Powers live voice conversations. (Optional — built-in Gemini AI also works automatically)",
+                statusReady = hasGeminiKey,
+                statusText = if (hasGeminiKey) "Ready" else "Add a key",
                 placeholder = "AIza...",
                 value = geminiInput,
                 onValueChange = { geminiInput = it },
                 buttonText = "Save Gemini key",
+                linkText = "Get a free key at Google AI Studio",
+                onLinkClick = { openKeyPage("https://aistudio.google.com/apikey") },
+                maskByDefault = hasGeminiKey,
+                testTag = "gemini_key_card",
                 onSave = { onSaveGeminiKey(geminiInput) }
             )
 
             // Groq Keys Card
+            val hasGroqKeys = localKeys.groqKeys.isNotBlank()
             ConnectionKeyCard(
                 title = "Chat - Groq keys",
                 description = "Fast typed replies. Add several keys, separated by commas - they take turns if one is rate limited.",
-                statusReady = localKeys.groqKeys.isNotBlank(),
-                statusText = if (localKeys.groqKeys.isNotBlank()) "Ready" else "Add a key",
+                statusReady = hasGroqKeys,
+                statusText = if (hasGroqKeys) "Ready" else "Add a key",
                 placeholder = "gsk_..., gsk_...",
                 value = groqInput,
                 onValueChange = { groqInput = it },
                 buttonText = "Save Groq keys",
+                linkText = "Get a free key at Groq",
+                onLinkClick = { openKeyPage("https://console.groq.com/keys") },
+                maskByDefault = hasGroqKeys,
+                testTag = "groq_key_card",
                 onSave = { onSaveGroqKeys(groqInput) }
             )
 
             // ElevenLabs Key Card
+            val hasElevenKey = localKeys.elevenLabsKey.isNotBlank()
             ConnectionKeyCard(
                 title = "Voice - ElevenLabs key (optional)",
                 description = "Lets LIA speak with an ElevenLabs voice instead of device/Gemini voice.",
-                statusReady = localKeys.elevenLabsKey.isNotBlank(),
-                statusText = if (localKeys.elevenLabsKey.isNotBlank()) "Ready" else "Add a key",
+                statusReady = hasElevenKey,
+                statusText = if (hasElevenKey) "Ready" else "Add a key",
                 placeholder = "Paste your ElevenLabs API key",
                 value = elevenInput,
                 onValueChange = { elevenInput = it },
                 buttonText = "Save ElevenLabs key",
+                linkText = "Get a key at ElevenLabs",
+                onLinkClick = { openKeyPage("https://elevenlabs.io/app/settings/api-keys") },
+                maskByDefault = hasElevenKey,
+                testTag = "elevenlabs_key_card",
                 onSave = { onSaveElevenLabsKey(elevenInput) }
             )
         }
@@ -612,12 +644,20 @@ private fun ConnectionKeyCard(
     value: String,
     onValueChange: (String) -> Unit,
     buttonText: String,
+    linkText: String,
+    onLinkClick: () -> Unit,
+    maskByDefault: Boolean,
+    testTag: String,
     onSave: () -> Unit
 ) {
     val liaColors = LocalLiaColors.current
+    var revealKey by remember(maskByDefault) { mutableStateOf(!maskByDefault) }
+
     LiaGlassCard {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+                .padding(16.dp)
+                .testTag(testTag),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -658,6 +698,22 @@ private fun ConnectionKeyCard(
                 onValueChange = onValueChange,
                 placeholder = { Text(placeholder, color = liaColors.textSecondary) },
                 singleLine = true,
+                visualTransformation = if (revealKey || value.isBlank()) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                trailingIcon = {
+                    if (value.isNotBlank()) {
+                        IconButton(onClick = { revealKey = !revealKey }) {
+                            Icon(
+                                imageVector = if (revealKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (revealKey) "Hide key" else "Show key",
+                                tint = liaColors.textSecondary
+                            )
+                        }
+                    }
+                },
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = liaColors.accentViolet,
@@ -670,7 +726,7 @@ private fun ConnectionKeyCard(
 
             Button(
                 onClick = onSave,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(22.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = liaColors.accentPurple,
                     contentColor = Color.White
@@ -680,6 +736,30 @@ private fun ConnectionKeyCard(
                     .height(48.dp)
             ) {
                 Text(text = buttonText, style = MaterialTheme.typography.labelLarge)
+            }
+
+            Row(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onLinkClick)
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+                    .testTag("${testTag}_link"),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = linkText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = liaColors.accentViolet,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                    contentDescription = linkText,
+                    tint = liaColors.accentViolet,
+                    modifier = Modifier.size(16.dp)
+                )
             }
         }
     }
