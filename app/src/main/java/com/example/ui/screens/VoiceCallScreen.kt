@@ -1,0 +1,546 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.CallEnd
+import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.PhoneInTalk
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.example.data.AssistantConfig
+import com.example.data.PersonalityCatalog
+import com.example.data.VoiceFilterCatalog
+import com.example.data.VoiceFilterProfile
+import com.example.data.VoiceProfile
+import com.example.ui.AiStreamState
+import com.example.ui.components.AudioWaveformLine
+import com.example.ui.components.GlowingOrbCanvas
+import com.example.ui.theme.LocalLiaColors
+
+@Composable
+fun VoiceCallScreen(
+    config: AssistantConfig,
+    isListening: Boolean,
+    isSpeaking: Boolean,
+    isEarpieceMode: Boolean,
+    audioLevel: Float,
+    partialTranscript: String,
+    lastVoiceReply: String,
+    aiStreamState: AiStreamState,
+    voiceError: String?,
+    onStartListening: () -> Unit,
+    onStopListening: () -> Unit,
+    onStopSpeaking: () -> Unit,
+    onToggleEarpiece: () -> Unit,
+    onSelectPersonality: (String) -> Unit,
+    onPreviewVoice: (VoiceProfile, VoiceFilterProfile) -> Unit,
+    onSelectVoiceAndFilter: (voiceName: String, filterId: String) -> Unit,
+    onEndCall: () -> Unit,
+    onMinimize: () -> Unit
+) {
+    BackHandler { onMinimize() }
+
+    val liaColors = LocalLiaColors.current
+    val context = LocalContext.current
+    var isMuted by remember { mutableStateOf(false) }
+    var showPersonalityPicker by remember { mutableStateOf(false) }
+    var showVoiceFilterPicker by remember { mutableStateOf(false) }
+    var permissionDenied by remember { mutableStateOf(false) }
+    val activeFilter = VoiceFilterCatalog.findById(config.voiceFilter)
+
+    val micLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            permissionDenied = false
+            isMuted = false
+            onStartListening()
+        } else {
+            permissionDenied = true
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val hasPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasPerm) {
+            onStartListening()
+        } else {
+            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color(0xFF06040E),
+                        Color(0xFF100A24),
+                        Color(0xFF070512)
+                    )
+                )
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 540.dp)
+                .align(Alignment.Center)
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Top Assistant & Personality Pill + Cute Voice Filter Pill
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = liaColors.surfaceCard.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, liaColors.cardBorder),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable { showPersonalityPicker = true }
+                        .testTag("voice_call_personality_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = config.assistantName,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "• ${PersonalityCatalog.findById(config.personalityId).title}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = liaColors.accentViolet
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Change personality",
+                            tint = liaColors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = liaColors.accentPurple.copy(alpha = 0.22f),
+                    border = BorderStroke(
+                        1.dp,
+                        Brush.horizontalGradient(listOf(liaColors.accentMagenta, liaColors.accentViolet))
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable {
+                            onStopSpeaking()
+                            showVoiceFilterPicker = true
+                        }
+                        .testTag("voice_call_filter_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Favorite,
+                            contentDescription = null,
+                            tint = liaColors.accentGold,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "${config.voiceName} • ${activeFilter.title}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Change voice & cute filter",
+                            tint = liaColors.accentViolet,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            // Center 3D Animated Orb
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(240.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            if (isSpeaking) {
+                                onStopSpeaking()
+                                if (!isMuted) onStartListening()
+                            } else if (!isListening && !isMuted) {
+                                val hasPerm = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasPerm) onStartListening()
+                                else micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            } else {
+                                onStopListening()
+                            }
+                        }
+                        .testTag("voice_call_orb"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    GlowingOrbCanvas(
+                        modifier = Modifier.fillMaxSize(),
+                        orbStyle = config.orbStyle,
+                        audioLevel = if (isSpeaking) 0.55f else audioLevel,
+                        isActive = isListening || isSpeaking || aiStreamState is AiStreamState.Loading,
+                        reduceMotion = config.reduceMotion
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(22.dp))
+
+                val statusLabel = when {
+                    permissionDenied -> "Microphone permission required"
+                    isMuted -> "${config.assistantName} is muted"
+                    aiStreamState is AiStreamState.Loading -> "${config.assistantName} is thinking..."
+                    aiStreamState is AiStreamState.Streaming -> "${config.assistantName} is replying..."
+                    isSpeaking -> if (activeFilter.id == "natural") {
+                        "${config.assistantName} is speaking..."
+                    } else {
+                        "${config.assistantName} is speaking (${activeFilter.title})..."
+                    }
+                    isListening -> "${config.assistantName} is listening..."
+                    else -> "Tap the orb to speak"
+                }
+
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Color.White,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Text(
+                    text = when {
+                        permissionDenied -> "Grant microphone access to talk hands-free."
+                        isEarpieceMode -> "Private earpiece audio • Hold phone to ear"
+                        else -> "Loudspeaker active • Keeps listening if you minimize"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isEarpieceMode) liaColors.accentGold else liaColors.textSecondary,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                AudioWaveformLine(
+                    modifier = Modifier
+                        .fillMaxWidth(0.65f)
+                        .height(24.dp),
+                    isActive = isListening || isSpeaking,
+                    audioLevel = if (isSpeaking) 0.6f else audioLevel,
+                    reduceMotion = config.reduceMotion
+                )
+
+                val displayMessage = when {
+                    aiStreamState is AiStreamState.Error -> aiStreamState.message
+                    voiceError != null -> voiceError
+                    aiStreamState is AiStreamState.Streaming -> aiStreamState.partialText
+                    isListening && partialTranscript.isNotBlank() -> "\"$partialTranscript\""
+                    lastVoiceReply.isNotBlank() -> lastVoiceReply
+                    else -> ""
+                }
+                if (displayMessage.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = liaColors.surfaceCard.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, liaColors.cardBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = displayMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (aiStreamState is AiStreamState.Error) liaColors.dangerRed else liaColors.textPrimary,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                        )
+                    }
+                }
+            }
+
+            // Bottom Call Controls: Mute | Earpiece/Speaker | End | Minimize
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isMuted) liaColors.accentPurple else liaColors.surfaceElevated,
+                        border = BorderStroke(1.dp, liaColors.cardBorder),
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                isMuted = !isMuted
+                                if (isMuted) {
+                                    onStopListening()
+                                } else {
+                                    onStartListening()
+                                }
+                            }
+                            .testTag("voice_call_mute_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                                contentDescription = if (isMuted) "Unmute" else "Mute",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (isMuted) "Muted" else "Mute",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = liaColors.textSecondary
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isEarpieceMode) liaColors.accentPurple else liaColors.surfaceElevated,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (isEarpieceMode) liaColors.accentGold else liaColors.cardBorder
+                        ),
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onToggleEarpiece)
+                            .testTag("voice_call_earpiece_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isEarpieceMode) {
+                                    Icons.Rounded.PhoneInTalk
+                                } else {
+                                    Icons.AutoMirrored.Rounded.VolumeUp
+                                },
+                                contentDescription = if (isEarpieceMode) {
+                                    "Switch to loudspeaker"
+                                } else {
+                                    "Switch to private earpiece"
+                                },
+                                tint = if (isEarpieceMode) liaColors.accentGold else Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (isEarpieceMode) "Private" else "Speaker",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isEarpieceMode) liaColors.accentGold else liaColors.textSecondary
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(
+                        shape = CircleShape,
+                        color = liaColors.dangerRed,
+                        modifier = Modifier
+                            .size(66.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                onStopListening()
+                                onStopSpeaking()
+                                onEndCall()
+                            }
+                            .testTag("voice_call_end_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.CallEnd,
+                                contentDescription = "End call",
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "End",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = liaColors.textSecondary
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Surface(
+                        shape = CircleShape,
+                        color = liaColors.surfaceElevated,
+                        border = BorderStroke(1.dp, liaColors.cardBorder),
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onMinimize)
+                            .testTag("voice_call_minimize_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.CloseFullscreen,
+                                contentDescription = "Minimize",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Minimize",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = liaColors.textSecondary
+                    )
+                }
+            }
+        }
+    }
+
+    if (showPersonalityPicker) {
+        AlertDialog(
+            onDismissRequest = { showPersonalityPicker = false },
+            containerColor = liaColors.surfaceCard,
+            title = {
+                Text("Switch Personality", color = liaColors.textPrimary)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    PersonalityCatalog.presets.forEach { preset ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onSelectPersonality(preset.id)
+                                    showPersonalityPicker = false
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = config.personalityId == preset.id,
+                                onClick = {
+                                    onSelectPersonality(preset.id)
+                                    showPersonalityPicker = false
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = preset.title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = liaColors.textPrimary
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPersonalityPicker = false }) {
+                    Text("Close", color = liaColors.accentViolet)
+                }
+            }
+        )
+    }
+
+    if (showVoiceFilterPicker) {
+        VoiceAndFilterPickerDialog(
+            initialVoiceName = config.voiceName,
+            initialFilterId = config.voiceFilter,
+            onDismiss = { showVoiceFilterPicker = false },
+            onPreview = onPreviewVoice,
+            onConfirm = { chosenVoice, chosenFilter ->
+                onSelectVoiceAndFilter(chosenVoice, chosenFilter)
+                showVoiceFilterPicker = false
+            }
+        )
+    }
+}

@@ -1,0 +1,140 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidChatSession(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.lastMessagePreview is string && data.lastMessagePreview.size() <= 500 &&
+             data.personality is string && data.personality.size() >= 1 && data.personality.size() <= 60 &&
+             data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 10000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatMessage(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.sender in ['user', 'assistant'] &&
+             data.text is string && data.text.size() <= 20000 &&
+             data.mode in ['chat', 'write', 'image', 'voice'] &&
+             data.hasImage is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidAssistantConfig(data, userId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.assistantName is string && data.assistantName.size() >= 1 && data.assistantName.size() <= 40 &&
+             data.personalityId is string && data.personalityId.size() >= 1 && data.personalityId.size() <= 40 &&
+             data.customPersonalityPrompt is string && data.customPersonalityPrompt.size() <= 4000 &&
+             data.secretPartOneSystemPrompt is string && data.secretPartOneSystemPrompt.size() <= 8000 &&
+             data.secretPartTwoCustomPrompt is string && data.secretPartTwoCustomPrompt.size() <= 8000 &&
+             data.language is string && data.language.size() >= 1 && data.language.size() <= 40 &&
+             data.responseStyle is string && data.responseStyle.size() >= 1 && data.responseStyle.size() <= 30 &&
+             data.voiceName is string && data.voiceName.size() >= 1 && data.voiceName.size() <= 40 &&
+             data.voiceFilter in ['natural', 'cute_kawaii', 'sweet_angel', 'anime_chibi', 'honey_doll', 'soft_whisper', 'baby_cloud', 'velvet_heart'] &&
+             data.voiceModel is string && data.voiceModel.size() >= 1 && data.voiceModel.size() <= 50 &&
+             data.speechSpeed is number && data.speechSpeed >= 0.5 && data.speechSpeed <= 2.0 &&
+             data.voiceVolume is int && data.voiceVolume >= 0 && data.voiceVolume <= 100 &&
+             data.listenOnOpen is bool &&
+             data.themeMode in ['Dark', 'Light', 'System'] &&
+             data.orbStyle in ['Classic', 'Nebula', 'Aurora'] &&
+             data.homeCharacter in ['original', 'headphones', 'saree'] &&
+             data.reduceMotion is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/chats/{chatId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(chatId);
+      allow create: if isOwner(userId) &&
+                       isValidId(chatId) &&
+                       incoming().keys().hasAll(['userId', 'title', 'lastMessagePreview', 'personality', 'messageCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'title', 'lastMessagePreview', 'personality', 'messageCount', 'createdAt', 'updatedAt']) &&
+                       isValidChatSession(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(chatId) &&
+                       isValidChatSession(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastMessagePreview', 'personality', 'messageCount', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(chatId);
+
+      match /messages/{messageId} {
+        allow list: if isOwner(userId) && isValidId(chatId);
+        allow get: if isOwner(userId) && isValidId(chatId) && isValidId(messageId);
+        allow create: if isOwner(userId) &&
+                         isValidId(chatId) &&
+                         isValidId(messageId) &&
+                         exists(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)) &&
+                         incoming().keys().hasAll(['userId', 'sender', 'text', 'mode', 'hasImage', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'sender', 'text', 'mode', 'hasImage', 'createdAt']) &&
+                         isValidChatMessage(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(chatId) && isValidId(messageId);
+      }
+    }
+
+    match /users/{userId}/settings/{configId} {
+      allow get: if isOwner(userId) && configId == 'assistant_config';
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+                       configId == 'assistant_config' &&
+                       incoming().keys().hasAll([
+                         'userId', 'assistantName', 'personalityId', 'customPersonalityPrompt',
+                         'secretPartOneSystemPrompt', 'secretPartTwoCustomPrompt', 'language',
+                         'responseStyle', 'voiceName', 'voiceFilter', 'voiceModel', 'speechSpeed', 'voiceVolume',
+                         'listenOnOpen', 'themeMode', 'orbStyle', 'homeCharacter', 'reduceMotion',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'assistantName', 'personalityId', 'customPersonalityPrompt',
+                         'secretPartOneSystemPrompt', 'secretPartTwoCustomPrompt', 'language',
+                         'responseStyle', 'voiceName', 'voiceFilter', 'voiceModel', 'speechSpeed', 'voiceVolume',
+                         'listenOnOpen', 'themeMode', 'orbStyle', 'homeCharacter', 'reduceMotion',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAssistantConfig(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       configId == 'assistant_config' &&
+                       isValidAssistantConfig(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'assistantName', 'personalityId', 'customPersonalityPrompt',
+                         'secretPartOneSystemPrompt', 'secretPartTwoCustomPrompt', 'language',
+                         'responseStyle', 'voiceName', 'voiceFilter', 'voiceModel', 'speechSpeed', 'voiceVolume',
+                         'listenOnOpen', 'themeMode', 'orbStyle', 'homeCharacter', 'reduceMotion',
+                         'updatedAt'
+                       ]);
+      allow delete: if isOwner(userId) && configId == 'assistant_config';
+    }
+  }
+}

@@ -1,0 +1,206 @@
+{
+  "entities": {
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "A saved AI conversation thread owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Conversation title or initial prompt summary."
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "description": "Preview snippet of the latest message."
+        },
+        "personality": {
+          "type": "string",
+          "description": "Active personality ID during this session."
+        },
+        "messageCount": {
+          "type": "integer",
+          "description": "Number of messages stored in this session."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when session was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when session was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "title", "lastMessagePreview", "personality", "messageCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "A single message turn inside a chat session.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "sender": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "description": "Sender role."
+        },
+        "text": {
+          "type": "string",
+          "description": "Message text content."
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["chat", "write", "image", "voice"],
+          "description": "Assistant mode used for this message."
+        },
+        "hasImage": {
+          "type": "boolean",
+          "description": "Whether this message was generated or sent with an image."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when message was created (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "sender", "text", "mode", "hasImage", "createdAt"]
+    },
+    "AssistantConfig": {
+      "title": "AssistantConfig",
+      "description": "User assistant preferences, voice/look settings, and two-part secret system prompts.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "assistantName": {
+          "type": "string",
+          "description": "Display name of the AI assistant."
+        },
+        "personalityId": {
+          "type": "string",
+          "description": "Selected personality preset or custom."
+        },
+        "customPersonalityPrompt": {
+          "type": "string",
+          "description": "User-entered custom personality description."
+        },
+        "secretPartOneSystemPrompt": {
+          "type": "string",
+          "description": "Part 1 of the two-part system prompt: global core rules and base instructions."
+        },
+        "secretPartTwoCustomPrompt": {
+          "type": "string",
+          "description": "Part 2 of the two-part system prompt: user-authored custom mode rules (allowed/restricted behaviors)."
+        },
+        "language": {
+          "type": "string",
+          "description": "Preferred conversation language."
+        },
+        "responseStyle": {
+          "type": "string",
+          "description": "Concise, Balanced, or Detailed."
+        },
+        "voiceName": {
+          "type": "string",
+          "description": "Selected voice profile name (e.g., Kore)."
+        },
+        "voiceFilter": {
+          "type": "string",
+          "enum": ["natural", "cute_kawaii", "sweet_angel", "anime_chibi", "honey_doll", "soft_whisper", "baby_cloud", "velvet_heart"],
+          "description": "Active cute voice filter applied to live calls and previews."
+        },
+        "voiceModel": {
+          "type": "string",
+          "description": "Selected voice model label."
+        },
+        "speechSpeed": {
+          "type": "number",
+          "description": "Speech rate multiplier from 0.5 to 2.0."
+        },
+        "voiceVolume": {
+          "type": "integer",
+          "description": "Speech volume percentage 0 to 100."
+        },
+        "listenOnOpen": {
+          "type": "boolean",
+          "description": "Whether voice listening starts on launch."
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["Dark", "Light", "System"],
+          "description": "App color theme preference."
+        },
+        "orbStyle": {
+          "type": "string",
+          "enum": ["Classic", "Nebula", "Aurora"],
+          "description": "Animated voice orb visual style."
+        },
+        "homeCharacter": {
+          "type": "string",
+          "enum": ["original", "headphones", "saree"],
+          "description": "Selected Home screen character portrait."
+        },
+        "reduceMotion": {
+          "type": "boolean",
+          "description": "Reduces decorative animations for calmer UI."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when config was first created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when config was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "assistantName",
+        "personalityId",
+        "customPersonalityPrompt",
+        "secretPartOneSystemPrompt",
+        "secretPartTwoCustomPrompt",
+        "language",
+        "responseStyle",
+        "voiceName",
+        "voiceFilter",
+        "voiceModel",
+        "speechSpeed",
+        "voiceVolume",
+        "listenOnOpen",
+        "themeMode",
+        "orbStyle",
+        "homeCharacter",
+        "reduceMotion",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "User-scoped saved AI chat sessions."
+    },
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages belonging to a specific user chat session."
+    },
+    "/users/{userId}/settings/assistant_config": {
+      "schema": { "$ref": "#/entities/AssistantConfig" },
+      "description": "User assistant configuration and editable two-part system prompt."
+    }
+  }
+}

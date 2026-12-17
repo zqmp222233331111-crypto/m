@@ -1,0 +1,6 @@
+{
+  "name": "LIA AI",
+  "description": "Personal AI voice and chat assistant with real-time voice orb, personalities, image creation, and a two-part editable secret system prompt studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
