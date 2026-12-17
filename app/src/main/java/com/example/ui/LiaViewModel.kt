@@ -152,10 +152,14 @@ class LiaViewModel(
     fun sendMessage(
         prompt: String,
         mode: String = _chatMode.value,
-        onVoiceReplyReady: ((String) -> Unit)? = null
+        onVoiceReplyReady: ((String) -> Unit)? = null,
+        onVoiceTurnFailed: (() -> Unit)? = null
     ) {
         val cleanPrompt = prompt.trim()
-        if (cleanPrompt.isBlank()) return
+        if (cleanPrompt.isBlank()) {
+            onVoiceTurnFailed?.invoke()
+            return
+        }
 
         viewModelScope.launch {
             _aiStreamState.value = AiStreamState.Loading
@@ -172,6 +176,7 @@ class LiaViewModel(
                         _aiStreamState.value = AiStreamState.Error(
                             err.localizedMessage ?: "Could not start chat session."
                         )
+                        onVoiceTurnFailed?.invoke()
                         return@launch
                     }
                     _activeChatId.value = chatId
@@ -210,10 +215,12 @@ class LiaViewModel(
                     onVoiceReplyReady?.invoke(fullReply)
                 } else {
                     _aiStreamState.value = AiStreamState.Error("The model returned an empty response.")
+                    onVoiceTurnFailed?.invoke()
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI chat timed out", e)
                 _aiStreamState.value = AiStreamState.Error("Request timed out. Please try again.")
+                onVoiceTurnFailed?.invoke()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -221,6 +228,7 @@ class LiaViewModel(
                 _aiStreamState.value = AiStreamState.Error(
                     e.localizedMessage ?: "Failed to generate reply."
                 )
+                onVoiceTurnFailed?.invoke()
             }
         }
     }

@@ -1,7 +1,12 @@
 package com.example.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,8 +26,10 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -32,6 +39,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -126,48 +135,81 @@ fun AppContent() {
 
     val isListening by voiceController.isListening.collectAsStateWithLifecycle()
     val isSpeaking by voiceController.isSpeaking.collectAsStateWithLifecycle()
+    val isLiveCallActive by voiceController.isLiveCallActive.collectAsStateWithLifecycle()
+    val isCallMuted by voiceController.isCallMuted.collectAsStateWithLifecycle()
     val isEarpieceMode by voiceController.isEarpieceMode.collectAsStateWithLifecycle()
     val audioLevel by voiceController.audioLevel.collectAsStateWithLifecycle()
     val partialTranscript by voiceController.partialTranscript.collectAsStateWithLifecycle()
     val voiceError by voiceController.voiceError.collectAsStateWithLifecycle()
+
+    val latestConfig by rememberUpdatedState(config)
+    val latestElevenLabsKey by rememberUpdatedState(localKeys.elevenLabsKey)
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: LiaRoutes.HOME
     val snackbarHostState = remember { SnackbarHostState() }
     var showQuickMenu by remember { mutableStateOf(false) }
+    var showStartupMicDialog by remember { mutableStateOf(false) }
+
+    val handleVoiceTurn: (String) -> Unit = { spokenText ->
+        voiceController.notifyAiTurnStarted()
+        viewModel.sendMessage(
+            prompt = spokenText,
+            mode = "voice",
+            onVoiceReplyReady = { reply ->
+                voiceController.speak(
+                    text = reply,
+                    config = latestConfig,
+                    elevenLabsKey = latestElevenLabsKey,
+                    scope = scope
+                )
+            },
+            onVoiceTurnFailed = {
+                voiceController.resumeLiveCallIfNeeded(800L)
+            }
+        )
+    }
 
     val startVoiceTurn: () -> Unit = {
         if (isListening) {
             voiceController.stopListening()
         } else {
-            voiceController.startListening(config.language) { spokenText ->
-                viewModel.sendMessage(
-                    prompt = spokenText,
-                    mode = "voice",
-                    onVoiceReplyReady = { reply ->
-                        voiceController.speak(
-                            text = reply,
-                            config = config,
-                            elevenLabsKey = localKeys.elevenLabsKey,
-                            scope = scope
-                        )
-                    }
-                )
-            }
+            voiceController.startListening(latestConfig.language, handleVoiceTurn)
         }
     }
 
-    LaunchedEffect(config.listenOnOpen) {
-        if (config.listenOnOpen) {
-            val hasMic = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            if (hasMic && !isListening) {
+    val startContinuousLiveCall: () -> Unit = {
+        voiceController.startLiveCall(latestConfig.language, handleVoiceTurn)
+    }
+
+    val startupMicLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showStartupMicDialog = false
+            if (latestConfig.listenOnOpen && !isListening && !isLiveCallActive) {
                 startVoiceTurn()
             }
+        } else {
+            showStartupMicDialog = true
         }
+    }
+
+    LaunchedEffect(Unit) {
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            startupMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        } else if (config.listenOnOpen && !isListening) {
+            startVoiceTurn()
+        }
+    }
+
+    LaunchedEffect(config.language) {
+        voiceController.updateLiveCallLanguage(config.language)
     }
 
     LaunchedEffect(statusBanner) {
@@ -299,15 +341,17 @@ fun AppContent() {
                             config = config,
                             isListening = isListening,
                             isSpeaking = isSpeaking,
+                            isLiveCallActive = isLiveCallActive,
+                            isMuted = isCallMuted,
                             isEarpieceMode = isEarpieceMode,
                             audioLevel = audioLevel,
                             partialTranscript = partialTranscript,
                             lastVoiceReply = lastVoiceReply,
                             aiStreamState = aiStreamState,
                             voiceError = voiceError,
-                            onStartListening = startVoiceTurn,
-                            onStopListening = { voiceController.stopListening() },
-                            onStopSpeaking = { voiceController.stopSpeaking() },
+                            onStartLiveCall = startContinuousLiveCall,
+                            onSetMuted = { muted -> voiceController.setCallMuted(muted) },
+                            onInterruptAndListen = { voiceController.interruptAndListen() },
                             onToggleEarpiece = { voiceController.toggleEarpieceMode() },
                             onSelectPersonality = { id ->
                                 viewModel.updateAssistantConfig { it.copy(personalityId = id) }
@@ -321,7 +365,7 @@ fun AppContent() {
                                 }
                             },
                             onEndCall = {
-                                voiceController.setEarpieceMode(false)
+                                voiceController.endLiveCall()
                                 navController.popBackStack()
                             },
                             onMinimize = { navController.popBackStack() }
@@ -528,7 +572,7 @@ fun AppContent() {
                     }
                     QuickMenuRow(
                         title = "Settings",
-                        subtitle = "All AI, appearance & account options",
+                        subtitle = "All AI, voice & appearance options",
                         icon = Icons.Rounded.Settings,
                         onClick = {
                             showQuickMenu = false
@@ -538,6 +582,53 @@ fun AppContent() {
                     Spacer(modifier = Modifier.height(14.dp))
                 }
             }
+        }
+
+        if (showStartupMicDialog) {
+            AlertDialog(
+                onDismissRequest = { showStartupMicDialog = false },
+                containerColor = liaColors.surfaceCard,
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = null,
+                        tint = liaColors.accentViolet
+                    )
+                },
+                title = {
+                    Text(
+                        text = "Microphone Access Required",
+                        color = liaColors.textPrimary
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Allow microphone permission so you can talk hands-free with ${config.assistantName} in real-time voice calls.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = liaColors.textSecondary
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showStartupMicDialog = false
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null)
+                        )
+                        runCatching { context.startActivity(intent) }
+                    }) {
+                        Text("Open Settings", color = liaColors.accentViolet)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        showStartupMicDialog = false
+                        startupMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }) {
+                        Text("Allow Mic", color = liaColors.accentGold)
+                    }
+                }
+            )
         }
     }
 }

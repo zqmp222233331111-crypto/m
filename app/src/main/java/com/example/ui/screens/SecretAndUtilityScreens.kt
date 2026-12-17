@@ -1,10 +1,15 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -33,6 +38,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
@@ -375,6 +381,19 @@ fun PhoneControlScreen(
     BackHandler { onBack() }
     val liaColors = LocalLiaColors.current
     val context = LocalContext.current
+    var micGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val micLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        micGranted = granted
+    }
 
     Column(
         modifier = Modifier
@@ -397,6 +416,30 @@ fun PhoneControlScreen(
                 onBack = onBack,
                 modifier = Modifier.padding(horizontal = 0.dp)
             )
+
+            LiaGlassCard {
+                SettingsRowItem(
+                    title = "Microphone Permission",
+                    subtitle = if (micGranted) {
+                        "Allowed — ready for hands-free live voice calls"
+                    } else {
+                        "Required for voice chat & live calls — tap to allow"
+                    },
+                    icon = Icons.Rounded.Mic,
+                    badgeText = if (micGranted) "Allowed" else "Allow",
+                    onClick = {
+                        if (!micGranted) {
+                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else {
+                            val intent = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null)
+                            )
+                            runCatching { context.startActivity(intent) }
+                        }
+                    }
+                )
+            }
 
             Text(
                 text = "Launch quick device actions safely using standard Android system intents.",

@@ -73,15 +73,17 @@ fun VoiceCallScreen(
     config: AssistantConfig,
     isListening: Boolean,
     isSpeaking: Boolean,
+    isLiveCallActive: Boolean,
+    isMuted: Boolean,
     isEarpieceMode: Boolean,
     audioLevel: Float,
     partialTranscript: String,
     lastVoiceReply: String,
     aiStreamState: AiStreamState,
     voiceError: String?,
-    onStartListening: () -> Unit,
-    onStopListening: () -> Unit,
-    onStopSpeaking: () -> Unit,
+    onStartLiveCall: () -> Unit,
+    onSetMuted: (Boolean) -> Unit,
+    onInterruptAndListen: () -> Unit,
     onToggleEarpiece: () -> Unit,
     onSelectPersonality: (String) -> Unit,
     onPreviewVoice: (VoiceProfile, VoiceFilterProfile) -> Unit,
@@ -93,7 +95,6 @@ fun VoiceCallScreen(
 
     val liaColors = LocalLiaColors.current
     val context = LocalContext.current
-    var isMuted by remember { mutableStateOf(false) }
     var showPersonalityPicker by remember { mutableStateOf(false) }
     var showVoiceFilterPicker by remember { mutableStateOf(false) }
     var permissionDenied by remember { mutableStateOf(false) }
@@ -104,8 +105,7 @@ fun VoiceCallScreen(
     ) { granted ->
         if (granted) {
             permissionDenied = false
-            isMuted = false
-            onStartListening()
+            onStartLiveCall()
         } else {
             permissionDenied = true
         }
@@ -117,7 +117,10 @@ fun VoiceCallScreen(
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (hasPerm) {
-            onStartListening()
+            permissionDenied = false
+            if (!isLiveCallActive) {
+                onStartLiveCall()
+            }
         } else {
             micLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -197,7 +200,7 @@ fun VoiceCallScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
                         .clickable {
-                            onStopSpeaking()
+                            onSetMuted(true)
                             showVoiceFilterPicker = true
                         }
                         .testTag("voice_call_filter_pill")
@@ -239,18 +242,18 @@ fun VoiceCallScreen(
                         .size(240.dp)
                         .clip(CircleShape)
                         .clickable {
-                            if (isSpeaking) {
-                                onStopSpeaking()
-                                if (!isMuted) onStartListening()
-                            } else if (!isListening && !isMuted) {
-                                val hasPerm = ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.RECORD_AUDIO
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (hasPerm) onStartListening()
-                                else micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            val hasPerm = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!hasPerm) {
+                                micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            } else if (isSpeaking) {
+                                onInterruptAndListen()
+                            } else if (!isLiveCallActive) {
+                                onStartLiveCall()
                             } else {
-                                onStopListening()
+                                onSetMuted(!isMuted)
                             }
                         }
                         .testTag("voice_call_orb"),
@@ -260,7 +263,7 @@ fun VoiceCallScreen(
                         modifier = Modifier.fillMaxSize(),
                         orbStyle = config.orbStyle,
                         audioLevel = if (isSpeaking) 0.55f else audioLevel,
-                        isActive = isListening || isSpeaking || aiStreamState is AiStreamState.Loading,
+                        isActive = isListening || isSpeaking || aiStreamState is AiStreamState.Loading || (isLiveCallActive && !isMuted),
                         reduceMotion = config.reduceMotion
                     )
                 }
@@ -269,7 +272,7 @@ fun VoiceCallScreen(
 
                 val statusLabel = when {
                     permissionDenied -> "Microphone permission required"
-                    isMuted -> "${config.assistantName} is muted"
+                    isMuted -> "Call muted"
                     aiStreamState is AiStreamState.Loading -> "${config.assistantName} is thinking..."
                     aiStreamState is AiStreamState.Streaming -> "${config.assistantName} is replying..."
                     isSpeaking -> if (activeFilter.id == "natural") {
@@ -277,8 +280,9 @@ fun VoiceCallScreen(
                     } else {
                         "${config.assistantName} is speaking (${activeFilter.title})..."
                     }
-                    isListening -> "${config.assistantName} is listening..."
-                    else -> "Tap the orb to speak"
+                    isListening -> "Listening to you..."
+                    isLiveCallActive -> "Live call active..."
+                    else -> "Tap the orb to start live call"
                 }
 
                 Text(
@@ -293,8 +297,10 @@ fun VoiceCallScreen(
                 Text(
                     text = when {
                         permissionDenied -> "Grant microphone access to talk hands-free."
-                        isEarpieceMode -> "Private earpiece audio • Hold phone to ear"
-                        else -> "Loudspeaker active • Keeps listening if you minimize"
+                        isMuted -> "Tap Mute or the orb to continue talking"
+                        isSpeaking -> "Tap the orb anytime to interrupt"
+                        isEarpieceMode -> "Live call • Private earpiece audio"
+                        else -> "Live call • Just speak naturally, no mic tap needed"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (isEarpieceMode) liaColors.accentGold else liaColors.textSecondary,
@@ -358,11 +364,14 @@ fun VoiceCallScreen(
                             .size(54.dp)
                             .clip(CircleShape)
                             .clickable {
-                                isMuted = !isMuted
-                                if (isMuted) {
-                                    onStopListening()
+                                val hasPerm = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (!hasPerm) {
+                                    micLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                 } else {
-                                    onStartListening()
+                                    onSetMuted(!isMuted)
                                 }
                             }
                             .testTag("voice_call_mute_button")
@@ -430,11 +439,7 @@ fun VoiceCallScreen(
                         modifier = Modifier
                             .size(66.dp)
                             .clip(CircleShape)
-                            .clickable {
-                                onStopListening()
-                                onStopSpeaking()
-                                onEndCall()
-                            }
+                            .clickable { onEndCall() }
                             .testTag("voice_call_end_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -535,11 +540,15 @@ fun VoiceCallScreen(
         VoiceAndFilterPickerDialog(
             initialVoiceName = config.voiceName,
             initialFilterId = config.voiceFilter,
-            onDismiss = { showVoiceFilterPicker = false },
+            onDismiss = {
+                showVoiceFilterPicker = false
+                if (isLiveCallActive) onSetMuted(false)
+            },
             onPreview = onPreviewVoice,
             onConfirm = { chosenVoice, chosenFilter ->
                 onSelectVoiceAndFilter(chosenVoice, chosenFilter)
                 showVoiceFilterPicker = false
+                if (isLiveCallActive) onSetMuted(false)
             }
         )
     }
