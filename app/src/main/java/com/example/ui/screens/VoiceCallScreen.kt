@@ -339,6 +339,7 @@ fun VoiceCallScreen(
                 Text(
                     text = when {
                         permissionDenied -> "Grant microphone access to talk hands-free."
+                        aiStreamState is AiStreamState.Error -> "Check your key in Connections or speak again"
                         isMuted -> "Tap Mute or the orb to continue talking"
                         isSpeaking -> "Tap the orb anytime to interrupt"
                         isEarpieceMode -> "Live call • Private earpiece • No mic beeps"
@@ -388,11 +389,7 @@ fun VoiceCallScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center
                             )
-                            if (aiStreamState is AiStreamState.Error &&
-                                (aiStreamState.message.contains("Connections", ignoreCase = true) ||
-                                    aiStreamState.message.contains("key", ignoreCase = true) ||
-                                    aiStreamState.message.contains("Firebase", ignoreCase = true))
-                            ) {
+                            if (aiStreamState is AiStreamState.Error) {
                                 TextButton(onClick = onOpenConnections) {
                                     Text("Open Connections", color = liaColors.accentViolet)
                                 }

@@ -77,6 +77,9 @@ class LiaAiRepository(context: Context) {
 
     private var groqKeyIndex = 0
 
+    @Volatile
+    private var cachedRestModelId: String? = null
+
     private fun isFirebaseInitialized(): Boolean {
         if (FirebaseApp.getApps(appContext).isNotEmpty()) return true
         return runCatching {
@@ -276,8 +279,10 @@ class LiaAiRepository(context: Context) {
 
         // 2. User-provided Gemini API key in Connections
         if (personalGeminiKey.isNotBlank()) {
+            val preferredModel = resolveFirebaseModelPair(config.voiceModel).first
             val restResult = callDirectGeminiRest(
                 apiKey = personalGeminiKey,
+                preferredModelId = preferredModel,
                 systemPrompt = systemPrompt,
                 historyMessages = historyMessages,
                 userText = userPrompt,
@@ -371,8 +376,10 @@ class LiaAiRepository(context: Context) {
 
         // 1. User-saved personal Gemini API key (multimodal audio directly!)
         if (personalGeminiKey.isNotBlank()) {
+            val preferredModel = resolveFirebaseModelPair(config.voiceModel).first
             val restResult = callDirectGeminiRest(
                 apiKey = personalGeminiKey,
+                preferredModelId = preferredModel,
                 systemPrompt = systemPrompt,
                 historyMessages = historyMessages,
                 userText = audioDirective,
@@ -487,16 +494,19 @@ class LiaAiRepository(context: Context) {
 
     private data class RestGeminiResult(
         val text: String?,
-        val errorMessage: String?
+        val errorMessage: String?,
+        val isAuthFailure: Boolean = false
     )
 
     private suspend fun callDirectGeminiRest(
         apiKey: String,
+        preferredModelId: String,
         systemPrompt: String,
         historyMessages: List<ChatMessage>,
         userText: String,
         wavBytes: ByteArray?
     ): RestGeminiResult = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
         val contentsArray = JSONArray().apply {
             historyMessages.takeLast(10).forEach { msg ->
                 if (msg.text.isNotBlank()) {
@@ -528,48 +538,156 @@ class LiaAiRepository(context: Context) {
             .put("contents", contentsArray)
             .toString()
 
-        var lastError: String? = null
-        val models = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")
-        for (modelId in models) {
-            try {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=${apiKey.trim()}"
-                val req = Request.Builder()
-                    .url(url)
-                    .addHeader("Content-Type", "application/json")
-                    .post(payload.toRequestBody("application/json".toMediaType()))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    val rawBody = resp.body?.string().orEmpty()
-                    if (resp.isSuccessful) {
-                        val json = JSONObject(rawBody)
-                        val parts = json.optJSONArray("candidates")
-                            ?.optJSONObject(0)
-                            ?.optJSONObject("content")
-                            ?.optJSONArray("parts")
-                        if (parts != null) {
-                            val sb = StringBuilder()
-                            for (i in 0 until parts.length()) {
-                                sb.append(parts.optJSONObject(i)?.optString("text").orEmpty())
-                            }
-                            val text = sb.toString().trim()
-                            if (text.isNotBlank()) return@withContext RestGeminiResult(text, null)
-                        }
-                    } else {
-                        val errMsg = runCatching {
-                            JSONObject(rawBody).optJSONObject("error")?.optString("message")
-                        }.getOrNull()
-                        lastError = errMsg?.takeIf { it.isNotBlank() } ?: "Gemini API error (${resp.code})"
-                        Log.w(TAG, "Direct Gemini REST $modelId failed HTTP ${resp.code}: $lastError")
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e.localizedMessage ?: "Network error contacting Gemini."
-                Log.w(TAG, "Direct Gemini REST $modelId exception", e)
+        val candidateModels = linkedSetOf<String>().apply {
+            cachedRestModelId?.takeIf { it.isNotBlank() }?.let { add(it) }
+            if (preferredModelId.isNotBlank()) add(preferredModelId)
+            add("gemini-3.8-flash")
+            add("gemini-3.5-flash-lite")
+            add("gemini-4-hydrogen")
+            add("gemini-4-argon")
+            add("gemini-2.5-flash")
+        }.toList()
+
+        var firstError: String? = null
+        for (modelId in candidateModels) {
+            val attempt = executeGeminiRestAttempt(cleanKey, modelId, payload)
+            if (!attempt.text.isNullOrBlank()) {
+                cachedRestModelId = modelId
+                return@withContext attempt
+            }
+            if (cachedRestModelId == modelId) {
+                cachedRestModelId = null
+            }
+            if (attempt.isAuthFailure) {
+                return@withContext attempt
+            }
+            if (firstError == null && !attempt.errorMessage.isNullOrBlank()) {
+                firstError = attempt.errorMessage
             }
         }
-        RestGeminiResult(null, lastError)
+
+        // Auto-discover active generateContent models from Gemini API if all static IDs failed
+        val discovered = discoverAvailableGeminiModels(cleanKey)
+            .filterNot { it in candidateModels }
+            .take(4)
+        for (modelId in discovered) {
+            val attempt = executeGeminiRestAttempt(cleanKey, modelId, payload)
+            if (!attempt.text.isNullOrBlank()) {
+                cachedRestModelId = modelId
+                return@withContext attempt
+            }
+            if (attempt.isAuthFailure) {
+                return@withContext attempt
+            }
+            if (firstError == null && !attempt.errorMessage.isNullOrBlank()) {
+                firstError = attempt.errorMessage
+            }
+        }
+
+        RestGeminiResult(null, firstError ?: "Could not reach Gemini API with this key.")
+    }
+
+    private fun executeGeminiRestAttempt(
+        apiKey: String,
+        modelId: String,
+        payload: String
+    ): RestGeminiResult {
+        return try {
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey"
+            val req = Request.Builder()
+                .url(url)
+                .addHeader("Content-Type", "application/json")
+                .post(payload.toRequestBody("application/json".toMediaType()))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) {
+                    val json = JSONObject(rawBody)
+                    val parts = json.optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                    if (parts != null) {
+                        val sb = StringBuilder()
+                        for (i in 0 until parts.length()) {
+                            sb.append(parts.optJSONObject(i)?.optString("text").orEmpty())
+                        }
+                        val text = sb.toString().trim()
+                        if (text.isNotBlank()) {
+                            return RestGeminiResult(text, null)
+                        }
+                    }
+                    RestGeminiResult(null, "Empty response from $modelId")
+                } else {
+                    val errMsg = runCatching {
+                        JSONObject(rawBody).optJSONObject("error")?.optString("message")
+                    }.getOrNull()
+                    val cleanErr = errMsg?.takeIf { it.isNotBlank() } ?: "Gemini API error (${resp.code})"
+                    Log.w(TAG, "Direct Gemini REST $modelId failed HTTP ${resp.code}: $cleanErr")
+                    val authFailure = resp.code == 401 || resp.code == 403 ||
+                        cleanErr.contains("API key not valid", ignoreCase = true)
+                    RestGeminiResult(null, cleanErr, isAuthFailure = authFailure)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Direct Gemini REST $modelId exception", e)
+            RestGeminiResult(null, e.localizedMessage ?: "Network error contacting Gemini.")
+        }
+    }
+
+    private fun discoverAvailableGeminiModels(apiKey: String): List<String> {
+        return try {
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val json = JSONObject(resp.body?.string().orEmpty())
+                val arr = json.optJSONArray("models") ?: return emptyList()
+                val candidates = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val fullName = item.optString("name")
+                    val modelId = fullName.removePrefix("models/").trim()
+                    if (modelId.isBlank()) continue
+                    val lower = modelId.lowercase()
+                    if ("gemini-2.0" in lower || "gemini-1." in lower ||
+                        "embedding" in lower || "imagen" in lower || "veo" in lower || "tts" in lower
+                    ) {
+                        continue
+                    }
+                    val methods = item.optJSONArray("supportedGenerationMethods") ?: continue
+                    var supportsGenerate = false
+                    for (m in 0 until methods.length()) {
+                        if (methods.optString(m) == "generateContent") {
+                            supportsGenerate = true
+                            break
+                        }
+                    }
+                    if (supportsGenerate) {
+                        candidates.add(modelId)
+                    }
+                }
+                candidates.sortedByDescending { id ->
+                    val l = id.lowercase()
+                    var score = 0
+                    if ("flash" in l) score += 20
+                    if ("lite" in l) score -= 2
+                    if ("4" in l) score += 10
+                    if ("3.8" in l) score += 9
+                    if ("3.5" in l) score += 7
+                    if ("2.5" in l) score += 5
+                    if ("latest" in l) score += 4
+                    score
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Gemini model discovery failed", e)
+            emptyList()
+        }
     }
 
     private suspend fun tryGroqTranscribe(

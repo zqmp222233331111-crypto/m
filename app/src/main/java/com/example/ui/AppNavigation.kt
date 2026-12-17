@@ -168,7 +168,9 @@ fun AppContent() {
                 val shortSpeech = if (
                     spokenError.contains("Connections", ignoreCase = true) ||
                     spokenError.contains("Firebase", ignoreCase = true) ||
-                    spokenError.contains("API", ignoreCase = true)
+                    spokenError.contains("API", ignoreCase = true) ||
+                    spokenError.contains("model", ignoreCase = true) ||
+                    spokenError.contains("key", ignoreCase = true)
                 ) {
                     "Please check your AI connection settings."
                 } else {
