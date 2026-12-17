@@ -1,21 +1,23 @@
 package com.example.data
 
+import android.Manifest
 import android.content.Context
-import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,28 +29,43 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+import kotlin.math.sqrt
 
 private const val TAG = "VoiceController"
+private const val SAMPLE_RATE_HZ = 16_000
+private const val FRAME_SAMPLES = 320 // 20 ms per frame at 16 kHz
+private const val PRE_ROLL_FRAMES = 18 // 360 ms pre-roll so initial syllables aren't clipped
+private const val SILENCE_STOP_FRAMES = 44 // ~880 ms of silence ends an utterance
+private const val MIN_SPEECH_FRAMES = 14 // ~280 ms minimum speech duration
+private const val MAX_UTTERANCE_FRAMES = 750 // 15 seconds max per utterance
 
 class VoiceController(context: Context) {
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private var speechRecognizer: SpeechRecognizer? = null
+
     private var textToSpeech: TextToSpeech? = null
     private var ttsReady = false
+    private var pendingSpeech: Triple<String, AssistantConfig, String>? = null
     private var mediaPlayer: MediaPlayer? = null
 
     private var activeCallLanguage: String = "Auto"
-    private var activeCallCallback: ((String) -> Unit)? = null
+    private var activeAudioCallback: ((ByteArray) -> Unit)? = null
     private var isAwaitingAiReply = false
-    private var consecutiveFatalErrors = 0
     private var pendingRestartRunnable: Runnable? = null
+
+    private val vadRunning = AtomicBoolean(false)
+    private var vadThread: Thread? = null
 
     private val httpClient by lazy {
         OkHttpClient.Builder()
@@ -59,6 +76,9 @@ class VoiceController(context: Context) {
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
+
+    private val _isSpeechDetected = MutableStateFlow(false)
+    val isSpeechDetected: StateFlow<Boolean> = _isSpeechDetected.asStateFlow()
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
@@ -99,21 +119,27 @@ class VoiceController(context: Context) {
                         onSpeechFinished()
                     }
                 })
+                pendingSpeech?.let { (queuedText, queuedConfig, _) ->
+                    pendingSpeech = null
+                    mainHandler.post { speakWithSystemTts(queuedText, queuedConfig) }
+                }
+            } else {
+                Log.e(TAG, "TextToSpeech init failed with status=$status")
             }
         }
     }
 
-    fun startLiveCall(language: String, onUserTurn: (String) -> Unit) {
+    fun startLiveCall(language: String, onUserAudioTurn: (ByteArray) -> Unit) {
         mainHandler.post {
             activeCallLanguage = language
-            activeCallCallback = onUserTurn
+            activeAudioCallback = onUserAudioTurn
             _isLiveCallActive.value = true
             _isCallMuted.value = false
             isAwaitingAiReply = false
-            consecutiveFatalErrors = 0
             _voiceError.value = null
-            if (!_isListening.value && !_isSpeaking.value) {
-                startRecognizerInternal(language, onUserTurn)
+            _partialTranscript.value = ""
+            if (!_isSpeaking.value && !vadRunning.get()) {
+                startSilentVadLoop()
             }
         }
     }
@@ -127,12 +153,9 @@ class VoiceController(context: Context) {
             _isCallMuted.value = muted
             if (muted) {
                 cancelPendingRestart()
-                stopListeningInternal()
+                stopVadLoop()
             } else if (_isLiveCallActive.value && !_isSpeaking.value && !isAwaitingAiReply) {
-                val callback = activeCallCallback
-                if (callback != null) {
-                    startRecognizerInternal(activeCallLanguage, callback)
-                }
+                startSilentVadLoop()
             }
         }
     }
@@ -143,10 +166,7 @@ class VoiceController(context: Context) {
             isAwaitingAiReply = false
             _isCallMuted.value = false
             if (_isLiveCallActive.value) {
-                val callback = activeCallCallback
-                if (callback != null) {
-                    startRecognizerInternal(activeCallLanguage, callback)
-                }
+                startSilentVadLoop()
             }
         }
     }
@@ -156,9 +176,10 @@ class VoiceController(context: Context) {
             _isLiveCallActive.value = false
             _isCallMuted.value = false
             isAwaitingAiReply = false
-            activeCallCallback = null
+            activeAudioCallback = null
+            _partialTranscript.value = ""
             cancelPendingRestart()
-            stopListeningInternal()
+            stopVadLoop()
             stopSpeakingInternal()
             setEarpieceMode(false)
         }
@@ -167,129 +188,244 @@ class VoiceController(context: Context) {
     fun notifyAiTurnStarted() {
         isAwaitingAiReply = true
         cancelPendingRestart()
+        stopVadLoop()
     }
 
-    fun resumeLiveCallIfNeeded(delayMs: Long = 500L) {
+    fun resumeLiveCallIfNeeded(delayMs: Long = 350L) {
         isAwaitingAiReply = false
         scheduleCallRestart(delayMs)
     }
 
-    fun startListening(language: String, onFinalResult: (String) -> Unit) {
-        mainHandler.post {
-            startRecognizerInternal(language, onFinalResult)
-        }
-    }
-
-    private fun startRecognizerInternal(language: String, onFinalResult: (String) -> Unit) {
+    private fun startSilentVadLoop() {
         cancelPendingRestart()
-        _voiceError.value = null
-        if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
-            _voiceError.value = "Speech recognition service is unavailable on this device."
+        if (vadRunning.get()) return
+        if (_isCallMuted.value || !_isLiveCallActive.value) return
+
+        val hasMic = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            _voiceError.value = "Microphone permission is required."
+            _isListening.value = false
             return
         }
 
-        stopSpeakingInternal()
-        _partialTranscript.value = ""
-        try {
-            speechRecognizer?.destroy()
-        } catch (_: Exception) {
-        }
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(appContext).apply {
-            setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {
-                    _isListening.value = true
-                    consecutiveFatalErrors = 0
+        _voiceError.value = null
+        vadRunning.set(true)
+        _isListening.value = true
+        _isSpeechDetected.value = false
+
+        vadThread = thread(start = true, name = "LiaSilentVadThread") {
+            val minBufBytes = AudioRecord.getMinBufferSize(
+                SAMPLE_RATE_HZ,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(FRAME_SAMPLES * 4)
+
+            var recorder: AudioRecord? = null
+            try {
+                recorder = createAudioRecord(minBufBytes * 2)
+                if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
+                    mainHandler.post {
+                        _voiceError.value = "Unable to initialize microphone."
+                        _isListening.value = false
+                    }
+                    vadRunning.set(false)
+                    return@thread
                 }
 
-                override fun onBeginningOfSpeech() {}
+                recorder.startRecording()
 
-                override fun onRmsChanged(rmsdB: Float) {
-                    _audioLevel.value = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                }
+                val frameBuffer = ShortArray(FRAME_SAMPLES)
+                val preRoll = ArrayDeque<ShortArray>(PRE_ROLL_FRAMES + 2)
+                val capturedPcm = ByteArrayOutputStream()
 
-                override fun onBufferReceived(buffer: ByteArray?) {}
+                var calibrationFrames = 0
+                var noiseAccumulator = 0.0
+                var noiseFloor = 260.0
 
-                override fun onEndOfSpeech() {
-                    _isListening.value = false
-                    _audioLevel.value = 0f
-                }
+                var speechActive = false
+                var consecutiveLoudFrames = 0
+                var silenceFramesAfterSpeech = 0
+                var speechFramesCount = 0
 
-                override fun onError(error: Int) {
-                    _isListening.value = false
-                    _audioLevel.value = 0f
+                while (vadRunning.get() && _isLiveCallActive.value && !_isCallMuted.value) {
+                    val read = recorder.read(frameBuffer, 0, FRAME_SAMPLES)
+                    if (read <= 0) continue
 
-                    val isSilenceOrBusy = error == SpeechRecognizer.ERROR_NO_MATCH ||
-                        error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
-                        error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                    val rms = computeRms(frameBuffer, read)
+                    val level = ((rms - 120.0) / 2600.0).toFloat().coerceIn(0f, 1f)
+                    _audioLevel.value = level
 
-                    if (_isLiveCallActive.value && !_isCallMuted.value && !isAwaitingAiReply && !_isSpeaking.value) {
-                        if (isSilenceOrBusy) {
-                            scheduleCallRestart(350L)
-                            return
+                    if (calibrationFrames < 18) {
+                        noiseAccumulator += rms
+                        calibrationFrames += 1
+                        if (calibrationFrames == 18) {
+                            noiseFloor = (noiseAccumulator / 18.0).coerceIn(140.0, 900.0)
                         }
-                        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                            _voiceError.value = "Microphone permission is required."
-                            return
-                        }
-                        consecutiveFatalErrors += 1
-                        if (consecutiveFatalErrors <= 3) {
-                            scheduleCallRestart(750L)
+                        if (preRoll.size >= PRE_ROLL_FRAMES) preRoll.removeFirst()
+                        preRoll.addLast(frameBuffer.copyOf(read))
+                        continue
+                    }
+
+                    val speechThreshold = (noiseFloor * 2.5).coerceIn(480.0, 1800.0)
+                    val isLoud = rms >= speechThreshold
+
+                    if (!speechActive) {
+                        // Slowly adapt baseline noise floor while quiet
+                        if (!isLoud) {
+                            noiseFloor = (noiseFloor * 0.96 + rms * 0.04).coerceIn(140.0, 900.0)
+                            consecutiveLoudFrames = 0
                         } else {
-                            _voiceError.value = "Mic paused ($error). Tap orb to resume."
+                            consecutiveLoudFrames += 1
                         }
-                    } else if (!isSilenceOrBusy && error != SpeechRecognizer.ERROR_CLIENT) {
-                        _voiceError.value = "Mic error ($error). Tap mic to try again."
-                    }
-                }
 
-                override fun onResults(results: Bundle?) {
-                    _isListening.value = false
-                    _audioLevel.value = 0f
-                    consecutiveFatalErrors = 0
-                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    val text = matches?.firstOrNull().orEmpty().trim()
-                    _partialTranscript.value = text
-                    if (text.isNotBlank()) {
-                        if (_isLiveCallActive.value) {
-                            isAwaitingAiReply = true
+                        if (preRoll.size >= PRE_ROLL_FRAMES) preRoll.removeFirst()
+                        preRoll.addLast(frameBuffer.copyOf(read))
+
+                        if (consecutiveLoudFrames >= 2) {
+                            speechActive = true
+                            _isSpeechDetected.value = true
+                            silenceFramesAfterSpeech = 0
+                            speechFramesCount = consecutiveLoudFrames
+                            capturedPcm.reset()
+                            while (preRoll.isNotEmpty()) {
+                                writeShortsLittleEndian(capturedPcm, preRoll.removeFirst())
+                            }
                         }
-                        onFinalResult(text)
-                    } else if (_isLiveCallActive.value && !_isCallMuted.value) {
-                        scheduleCallRestart(300L)
+                    } else {
+                        writeShortsLittleEndian(capturedPcm, frameBuffer, read)
+                        speechFramesCount += 1
+
+                        if (isLoud) {
+                            silenceFramesAfterSpeech = 0
+                        } else {
+                            silenceFramesAfterSpeech += 1
+                        }
+
+                        val endedBySilence = silenceFramesAfterSpeech >= SILENCE_STOP_FRAMES
+                        val reachedMaxLength = speechFramesCount >= MAX_UTTERANCE_FRAMES
+
+                        if (endedBySilence || reachedMaxLength) {
+                            if (speechFramesCount >= MIN_SPEECH_FRAMES) {
+                                val wavBytes = wrapPcmAsWav(capturedPcm.toByteArray(), SAMPLE_RATE_HZ)
+                                vadRunning.set(false)
+                                _isListening.value = false
+                                _isSpeechDetected.value = false
+                                _audioLevel.value = 0f
+                                isAwaitingAiReply = true
+                                mainHandler.post {
+                                    activeAudioCallback?.invoke(wavBytes)
+                                }
+                                break
+                            } else {
+                                // Ignore short accidental clicks/taps and keep listening silently
+                                speechActive = false
+                                _isSpeechDetected.value = false
+                                consecutiveLoudFrames = 0
+                                silenceFramesAfterSpeech = 0
+                                speechFramesCount = 0
+                                capturedPcm.reset()
+                            }
+                        }
                     }
                 }
-
-                override fun onPartialResults(partialResults: Bundle?) {
-                    val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    val text = matches?.firstOrNull().orEmpty()
-                    if (text.isNotBlank()) {
-                        _partialTranscript.value = text
-                    }
+            } catch (e: Exception) {
+                Log.e(TAG, "Silent VAD loop error", e)
+                mainHandler.post {
+                    _voiceError.value = "Mic paused. Tap orb to resume."
                 }
-
-                override fun onEvent(eventType: Int, params: Bundle?) {}
-            })
-        }
-
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            val localeTag = when (language) {
-                "Bengali" -> "bn-BD"
-                "Hindi" -> "hi-IN"
-                "English" -> "en-US"
-                "Spanish" -> "es-ES"
-                "French" -> "fr-FR"
-                else -> Locale.getDefault().toLanguageTag()
+            } finally {
+                vadRunning.set(false)
+                _isListening.value = false
+                _isSpeechDetected.value = false
+                _audioLevel.value = 0f
+                try {
+                    recorder?.stop()
+                } catch (_: Exception) {
+                }
+                try {
+                    recorder?.release()
+                } catch (_: Exception) {
+                }
             }
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
         }
-        try {
-            speechRecognizer?.startListening(intent)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start speech recognizer", e)
-            _isListening.value = false
-            _voiceError.value = e.localizedMessage ?: "Unable to access microphone."
+    }
+
+    private fun createAudioRecord(bufferSizeBytes: Int): AudioRecord? {
+        val sources = listOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            MediaRecorder.AudioSource.MIC
+        )
+        for (source in sources) {
+            try {
+                val record = AudioRecord(
+                    source,
+                    SAMPLE_RATE_HZ,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSizeBytes
+                )
+                if (record.state == AudioRecord.STATE_INITIALIZED) {
+                    return record
+                }
+                record.release()
+            } catch (e: SecurityException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "AudioRecord failed for source=$source", e)
+            }
+        }
+        return null
+    }
+
+    private fun stopVadLoop() {
+        vadRunning.set(false)
+        _isListening.value = false
+        _isSpeechDetected.value = false
+        _audioLevel.value = 0f
+        vadThread = null
+    }
+
+    private fun computeRms(samples: ShortArray, count: Int): Double {
+        var sum = 0.0
+        for (i in 0 until count) {
+            val s = samples[i].toDouble()
+            sum += s * s
+        }
+        return sqrt(sum / count.coerceAtLeast(1))
+    }
+
+    private fun writeShortsLittleEndian(out: ByteArrayOutputStream, data: ShortArray, len: Int = data.size) {
+        for (i in 0 until len) {
+            val v = data[i].toInt()
+            out.write(v and 0xFF)
+            out.write((v shr 8) and 0xFF)
+        }
+    }
+
+    private fun wrapPcmAsWav(pcmData: ByteArray, sampleRate: Int): ByteArray {
+        val totalDataLen = pcmData.size + 36
+        val byteRate = sampleRate * 2 // 16-bit mono
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(totalDataLen)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16) // PCM chunk size
+            putShort(1) // PCM format
+            putShort(1) // Mono
+            putInt(sampleRate)
+            putInt(byteRate)
+            putShort(2) // Block align
+            putShort(16) // Bits per sample
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(pcmData.size)
+        }.array()
+        return ByteArray(44 + pcmData.size).also { wav ->
+            System.arraycopy(header, 0, wav, 0, 44)
+            System.arraycopy(pcmData, 0, wav, 44, pcmData.size)
         }
     }
 
@@ -297,9 +433,8 @@ class VoiceController(context: Context) {
         cancelPendingRestart()
         if (!_isLiveCallActive.value || _isCallMuted.value) return
         val runnable = Runnable {
-            if (_isLiveCallActive.value && !_isCallMuted.value && !isAwaitingAiReply && !_isSpeaking.value && !_isListening.value) {
-                val callback = activeCallCallback ?: return@Runnable
-                startRecognizerInternal(activeCallLanguage, callback)
+            if (_isLiveCallActive.value && !_isCallMuted.value && !isAwaitingAiReply && !_isSpeaking.value && !vadRunning.get()) {
+                startSilentVadLoop()
             }
         }
         pendingRestartRunnable = runnable
@@ -315,24 +450,7 @@ class VoiceController(context: Context) {
         _isSpeaking.value = false
         isAwaitingAiReply = false
         if (_isLiveCallActive.value && !_isCallMuted.value) {
-            scheduleCallRestart(350L)
-        }
-    }
-
-    fun stopListening() {
-        mainHandler.post {
-            cancelPendingRestart()
-            stopListeningInternal()
-        }
-    }
-
-    private fun stopListeningInternal() {
-        _isListening.value = false
-        _audioLevel.value = 0f
-        try {
-            speechRecognizer?.stopListening()
-            speechRecognizer?.cancel()
-        } catch (_: Exception) {
+            scheduleCallRestart(280L)
         }
     }
 
@@ -346,6 +464,10 @@ class VoiceController(context: Context) {
         if (cleanText.isBlank()) {
             onSpeechFinished()
             return
+        }
+
+        mainHandler.post {
+            stopVadLoop()
         }
 
         if (elevenLabsKey.isNotBlank() && scope != null) {
@@ -415,14 +537,25 @@ class VoiceController(context: Context) {
         }
     }
 
-    private fun resolveLocale(language: String): Locale = when (language) {
-        "Bengali" -> Locale.forLanguageTag("bn-BD")
-        "Hindi" -> Locale.forLanguageTag("hi-IN")
-        "Spanish" -> Locale.forLanguageTag("es-ES")
-        "French" -> Locale.forLanguageTag("fr-FR")
-        "Arabic" -> Locale.forLanguageTag("ar-SA")
-        "Japanese" -> Locale.forLanguageTag("ja-JP")
-        else -> Locale.getDefault()
+    private fun resolveLocale(language: String, text: String = ""): Locale {
+        if (language == "Auto") {
+            val hasBengali = text.any { it in '\u0980'..'\u09FF' }
+            val hasHindi = text.any { it in '\u0900'..'\u097F' }
+            return when {
+                hasBengali -> Locale.forLanguageTag("bn-BD")
+                hasHindi -> Locale.forLanguageTag("hi-IN")
+                else -> Locale.getDefault()
+            }
+        }
+        return when (language) {
+            "Bengali" -> Locale.forLanguageTag("bn-BD")
+            "Hindi" -> Locale.forLanguageTag("hi-IN")
+            "Spanish" -> Locale.forLanguageTag("es-ES")
+            "French" -> Locale.forLanguageTag("fr-FR")
+            "Arabic" -> Locale.forLanguageTag("ar-SA")
+            "Japanese" -> Locale.forLanguageTag("ja-JP")
+            else -> Locale.getDefault()
+        }
     }
 
     fun toggleEarpieceMode() {
@@ -476,14 +609,18 @@ class VoiceController(context: Context) {
 
     private fun speakWithSystemTts(text: String, config: AssistantConfig) {
         if (!ttsReady) {
-            onSpeechFinished()
+            pendingSpeech = Triple(text, config, "")
             return
         }
         val earpiece = _isEarpieceMode.value
         applyAudioRouting(earpiece)
         val profile = VoiceCatalog.findByName(config.voiceName)
         val filter = VoiceFilterCatalog.findById(config.voiceFilter)
-        textToSpeech?.language = resolveLocale(config.language)
+        val targetLocale = resolveLocale(config.language, text)
+        val langRes = textToSpeech?.setLanguage(targetLocale)
+        if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+            textToSpeech?.language = Locale.US
+        }
         val combinedPitch = (profile.pitch * filter.pitchMultiplier).coerceIn(0.6f, 1.95f)
         val combinedRate = (config.speechSpeed.toFloat() * profile.rateMultiplier * filter.rateMultiplier)
             .coerceIn(0.55f, 2.2f)
@@ -492,12 +629,15 @@ class VoiceController(context: Context) {
 
         val streamType = if (earpiece) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
         val params = Bundle().apply {
-            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, (config.voiceVolume / 100f).coerceIn(0f, 1f))
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, (config.voiceVolume / 100f).coerceIn(0.2f, 1f))
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
         }
         val result = textToSpeech?.speak(text, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString())
         if (result == TextToSpeech.ERROR) {
+            Log.e(TAG, "TextToSpeech.speak returned ERROR")
             onSpeechFinished()
+        } else {
+            _isSpeaking.value = true
         }
     }
 
@@ -547,15 +687,10 @@ class VoiceController(context: Context) {
         cancelPendingRestart()
         _isLiveCallActive.value = false
         _isCallMuted.value = false
-        activeCallCallback = null
-        stopListeningInternal()
+        activeAudioCallback = null
+        stopVadLoop()
         stopSpeakingInternal()
         setEarpieceMode(false)
-        try {
-            speechRecognizer?.destroy()
-        } catch (_: Exception) {
-        }
-        speechRecognizer = null
         textToSpeech?.shutdown()
         textToSpeech = null
     }

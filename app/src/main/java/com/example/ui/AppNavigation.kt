@@ -129,6 +129,7 @@ fun AppContent() {
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
 
     val isListening by voiceController.isListening.collectAsStateWithLifecycle()
+    val isSpeechDetected by voiceController.isSpeechDetected.collectAsStateWithLifecycle()
     val isSpeaking by voiceController.isSpeaking.collectAsStateWithLifecycle()
     val isLiveCallActive by voiceController.isLiveCallActive.collectAsStateWithLifecycle()
     val isCallMuted by voiceController.isCallMuted.collectAsStateWithLifecycle()
@@ -148,11 +149,10 @@ fun AppContent() {
     var showQuickMenu by remember { mutableStateOf(false) }
     var checkedInitialPermissions by remember { mutableStateOf(false) }
 
-    val handleVoiceTurn: (String) -> Unit = { spokenText ->
+    val handleVoiceAudioTurn: (ByteArray) -> Unit = { wavBytes ->
         voiceController.notifyAiTurnStarted()
-        viewModel.sendMessage(
-            prompt = spokenText,
-            mode = "voice",
+        viewModel.sendVoiceAudioTurn(
+            wavBytes = wavBytes,
             onVoiceReplyReady = { reply ->
                 voiceController.speak(
                     text = reply,
@@ -161,14 +161,22 @@ fun AppContent() {
                     scope = scope
                 )
             },
-            onVoiceTurnFailed = {
-                voiceController.resumeLiveCallIfNeeded(800L)
+            onNoSpeechDetected = {
+                voiceController.resumeLiveCallIfNeeded(180L)
+            },
+            onVoiceTurnFailed = { spokenError ->
+                voiceController.speak(
+                    text = spokenError,
+                    config = latestConfig,
+                    elevenLabsKey = "",
+                    scope = null
+                )
             }
         )
     }
 
     val startContinuousLiveCall: () -> Unit = {
-        voiceController.startLiveCall(latestConfig.language, handleVoiceTurn)
+        voiceController.startLiveCall(latestConfig.language, handleVoiceAudioTurn)
     }
 
     val openLiveCallScreen: () -> Unit = {
@@ -346,6 +354,7 @@ fun AppContent() {
                         VoiceCallScreen(
                             config = config,
                             isListening = isListening,
+                            isSpeechDetected = isSpeechDetected,
                             isSpeaking = isSpeaking,
                             isLiveCallActive = isLiveCallActive,
                             isMuted = isCallMuted,
@@ -361,6 +370,7 @@ fun AppContent() {
                             onInterruptAndListen = { voiceController.interruptAndListen() },
                             onToggleEarpiece = { voiceController.toggleEarpieceMode() },
                             onOpenPermissionsWizard = { navController.navigate(LiaRoutes.PERMISSIONS_SETUP) },
+                            onOpenConnections = { navController.navigate(LiaRoutes.CONNECTIONS) },
                             onSelectPersonality = { id ->
                                 viewModel.updateAssistantConfig { it.copy(personalityId = id) }
                             },

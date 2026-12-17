@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.graphics.Bitmap
+import android.util.Base64
 import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -23,6 +24,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -55,12 +57,17 @@ data class TwoPartSystemPrompt(
     val combinedInstruction: String
 )
 
+data class VoiceAudioAiResult(
+    val userTranscript: String,
+    val assistantReply: String
+)
+
 class LiaAiRepository {
 
     private val httpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
             .build()
     }
 
@@ -81,13 +88,13 @@ class LiaAiRepository {
         }
 
         val languageGuidance = if (config.language == "Auto") {
-            "Detect the user's language automatically and reply in that same language."
+            "Detect the user's spoken/written language automatically (including Bengali, English, Hindi) and reply naturally in that same language."
         } else {
             "Always reply in ${config.language} unless the user asks otherwise."
         }
 
         val modeGuidance = when (mode) {
-            "voice" -> "This is a live spoken voice conversation. Speak naturally without markdown tables, bullet clutter, or code blocks."
+            "voice" -> "This is a live spoken voice conversation. Speak naturally in 1-3 warm sentences without markdown tables, bullet clutter, or code blocks."
             "write" -> "Focus on structured, polished writing, notes, code, or creative content."
             else -> ""
         }
@@ -228,14 +235,11 @@ class LiaAiRepository {
         onChunk: (String) -> Unit
     ): String {
         val systemPrompt = buildTwoPartSystemPrompt(config, mode, deviceControlStatus).combinedInstruction
+        val personalGeminiKey = localKeys.geminiKey.trim()
+        val groqKeyList = parseGroqKeys(localKeys.groqKeys)
 
-        // Optional BYOK Groq path for fast typed chat if user saved Groq keys in Connections
-        val groqKeyList = localKeys.groqKeys
-            .split(",")
-            .map { it.trim() }
-            .filter { it.startsWith("gsk_") }
-
-        if (mode != "voice" && groqKeyList.isNotEmpty()) {
+        // 1. Optional BYOK Groq path for fast typed chat if user saved Groq keys
+        if (mode != "voice" && groqKeyList.isNotEmpty() && personalGeminiKey.isBlank()) {
             val groqReply = tryGroqChatWithRotation(
                 keys = groqKeyList,
                 systemPrompt = systemPrompt,
@@ -248,18 +252,24 @@ class LiaAiRepository {
             }
         }
 
-        val (primaryName, primaryThinking) = when (config.voiceModel) {
-            "Gemini 3.8 Flash" -> "gemini-3.8-flash" to ThinkingLevel.LOW
-            "Gemini 3.5 Flash-Lite" -> "gemini-3.5-flash-lite" to ThinkingLevel.MINIMAL
-            "Gemini 4 Argon" -> "gemini-4-argon" to ThinkingLevel.LOW
-            else -> "gemini-4-hydrogen" to ThinkingLevel.LOW
-        }
-        val (fallbackName, fallbackThinking) = if (primaryName == "gemini-3.5-flash-lite") {
-            "gemini-4-hydrogen" to ThinkingLevel.LOW
-        } else {
-            "gemini-3.5-flash-lite" to ThinkingLevel.MINIMAL
+        // 2. User-provided Gemini API key in Connections (works natively on standalone APKs too)
+        if (personalGeminiKey.isNotBlank()) {
+            val restReply = callDirectGeminiRest(
+                apiKey = personalGeminiKey,
+                systemPrompt = systemPrompt,
+                historyMessages = historyMessages,
+                userText = userPrompt,
+                wavBytes = null
+            )
+            if (!restReply.isNullOrBlank()) {
+                onChunk(restReply)
+                return restReply
+            }
         }
 
+        // 3. Built-in Firebase AI Logic
+        val (primaryName, primaryThinking) = resolveFirebaseModelPair(config.voiceModel)
+        val (fallbackName, fallbackThinking) = resolveFallbackModelPair(primaryName)
         val primary = createTextModel(primaryName, primaryThinking, systemPrompt)
         val fallback = createTextModel(fallbackName, fallbackThinking, systemPrompt)
 
@@ -271,18 +281,270 @@ class LiaAiRepository {
                 content(role) { text(msg.text) }
             }
 
-        return runWithFallback(primary, fallback) { model ->
-            val chat = model.startChat(history = history)
-            val accumulated = StringBuilder()
-            chat.sendMessageStream(userPrompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
-                    onChunk(accumulated.toString())
+        return try {
+            runWithFallback(primary, fallback) { model ->
+                val chat = model.startChat(history = history)
+                val accumulated = StringBuilder()
+                chat.sendMessageStream(userPrompt).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        accumulated.append(delta)
+                        onChunk(accumulated.toString())
+                    }
+                }
+                accumulated.toString()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (groqKeyList.isNotEmpty()) {
+                val groqReply = tryGroqChatWithRotation(groqKeyList, systemPrompt, historyMessages, userPrompt)
+                if (!groqReply.isNullOrBlank()) {
+                    onChunk(groqReply)
+                    return groqReply
                 }
             }
-            accumulated.toString()
+            throw mapFriendlyAiException(e, personalGeminiKey, groqKeyList)
         }
+    }
+
+    suspend fun processVoiceAudioTurn(
+        wavBytes: ByteArray,
+        historyMessages: List<ChatMessage>,
+        config: AssistantConfig,
+        localKeys: LocalApiKeys,
+        deviceControlStatus: String,
+        onChunk: (String) -> Unit
+    ): VoiceAudioAiResult {
+        val systemPrompt = buildTwoPartSystemPrompt(config, "voice", deviceControlStatus).combinedInstruction
+        val personalGeminiKey = localKeys.geminiKey.trim()
+        val groqKeyList = parseGroqKeys(localKeys.groqKeys)
+        val audioDirective = "Listen carefully to the user's spoken audio and reply naturally. " +
+            "If the audio is only silence or background noise with no intelligible speech, respond with exactly [[NO_SPEECH]]."
+
+        // 1. User-saved personal Gemini API key (multimodal audio directly!)
+        if (personalGeminiKey.isNotBlank()) {
+            val restReply = callDirectGeminiRest(
+                apiKey = personalGeminiKey,
+                systemPrompt = systemPrompt,
+                historyMessages = historyMessages,
+                userText = audioDirective,
+                wavBytes = wavBytes
+            )
+            if (!restReply.isNullOrBlank()) {
+                onChunk(restReply)
+                return VoiceAudioAiResult(userTranscript = "[Voice]", assistantReply = restReply)
+            }
+        }
+
+        // 2. Groq Whisper + Chat if user saved Groq keys and no personal Gemini key
+        if (groqKeyList.isNotEmpty()) {
+            val transcript = tryGroqTranscribe(groqKeyList, wavBytes, config.language)
+            if (!transcript.isNullOrBlank()) {
+                val groqReply = tryGroqChatWithRotation(groqKeyList, systemPrompt, historyMessages, transcript)
+                if (!groqReply.isNullOrBlank()) {
+                    onChunk(groqReply)
+                    return VoiceAudioAiResult(userTranscript = transcript, assistantReply = groqReply)
+                }
+            }
+        }
+
+        // 3. Built-in Firebase AI Logic with direct inline audio
+        val (primaryName, primaryThinking) = resolveFirebaseModelPair(config.voiceModel)
+        val (fallbackName, fallbackThinking) = resolveFallbackModelPair(primaryName)
+        val primary = createTextModel(primaryName, primaryThinking, systemPrompt)
+        val fallback = createTextModel(fallbackName, fallbackThinking, systemPrompt)
+
+        val history: List<Content> = historyMessages
+            .takeLast(12)
+            .filter { it.text.isNotBlank() }
+            .map { msg ->
+                val role = if (msg.sender == "assistant") "model" else "user"
+                content(role) { text(msg.text) }
+            }
+
+        val audioPrompt = content("user") {
+            inlineData(wavBytes, "audio/wav")
+            text(audioDirective)
+        }
+
+        return try {
+            val reply = runWithFallback(primary, fallback) { model ->
+                val chat = model.startChat(history = history)
+                val accumulated = StringBuilder()
+                chat.sendMessageStream(audioPrompt).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        accumulated.append(delta)
+                        onChunk(accumulated.toString())
+                    }
+                }
+                accumulated.toString()
+            }
+            VoiceAudioAiResult(userTranscript = "[Voice]", assistantReply = reply)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw mapFriendlyAiException(e, personalGeminiKey, groqKeyList)
+        }
+    }
+
+    private fun resolveFirebaseModelPair(voiceModel: String): Pair<String, ThinkingLevel> =
+        when (voiceModel) {
+            "Gemini 3.8 Flash" -> "gemini-3.8-flash" to ThinkingLevel.LOW
+            "Gemini 3.5 Flash-Lite" -> "gemini-3.5-flash-lite" to ThinkingLevel.MINIMAL
+            "Gemini 4 Argon" -> "gemini-4-argon" to ThinkingLevel.LOW
+            else -> "gemini-4-hydrogen" to ThinkingLevel.LOW
+        }
+
+    private fun resolveFallbackModelPair(primaryName: String): Pair<String, ThinkingLevel> =
+        if (primaryName == "gemini-3.5-flash-lite") {
+            "gemini-4-hydrogen" to ThinkingLevel.LOW
+        } else {
+            "gemini-3.5-flash-lite" to ThinkingLevel.MINIMAL
+        }
+
+    private fun parseGroqKeys(raw: String): List<String> =
+        raw.split(",").map { it.trim() }.filter { it.startsWith("gsk_") }
+
+    private fun mapFriendlyAiException(
+        e: Exception,
+        personalGeminiKey: String,
+        groqKeys: List<String>
+    ): Exception {
+        val msg = e.message.orEmpty()
+        val isAppCheckOr403 = "app check" in msg.lowercase() || "403" in msg
+        return if (isAppCheckOr403 && personalGeminiKey.isBlank() && groqKeys.isEmpty()) {
+            IllegalStateException(
+                "Add a free Gemini or Groq key in Settings → Connections so voice works on standalone APK."
+            )
+        } else {
+            e
+        }
+    }
+
+    private suspend fun callDirectGeminiRest(
+        apiKey: String,
+        systemPrompt: String,
+        historyMessages: List<ChatMessage>,
+        userText: String,
+        wavBytes: ByteArray?
+    ): String? = withContext(Dispatchers.IO) {
+        val contentsArray = JSONArray().apply {
+            historyMessages.takeLast(10).forEach { msg ->
+                if (msg.text.isNotBlank()) {
+                    put(
+                        JSONObject()
+                            .put("role", if (msg.sender == "assistant") "model" else "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", msg.text)))
+                    )
+                }
+            }
+            val currentParts = JSONArray().apply {
+                if (wavBytes != null && wavBytes.isNotEmpty()) {
+                    put(
+                        JSONObject().put(
+                            "inline_data",
+                            JSONObject()
+                                .put("mime_type", "audio/wav")
+                                .put("data", Base64.encodeToString(wavBytes, Base64.NO_WRAP))
+                        )
+                    )
+                }
+                put(JSONObject().put("text", userText))
+            }
+            put(JSONObject().put("role", "user").put("parts", currentParts))
+        }
+
+        val payload = JSONObject()
+            .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+            .put("contents", contentsArray)
+            .toString()
+
+        val models = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
+        for (modelId in models) {
+            try {
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=${apiKey.trim()}"
+                val req = Request.Builder()
+                    .url(url)
+                    .addHeader("Content-Type", "application/json")
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val json = JSONObject(resp.body?.string().orEmpty())
+                        val parts = json.optJSONArray("candidates")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("content")
+                            ?.optJSONArray("parts")
+                        if (parts != null) {
+                            val sb = StringBuilder()
+                            for (i in 0 until parts.length()) {
+                                sb.append(parts.optJSONObject(i)?.optString("text").orEmpty())
+                            }
+                            val text = sb.toString().trim()
+                            if (text.isNotBlank()) return@withContext text
+                        }
+                    } else {
+                        Log.w(TAG, "Direct Gemini REST $modelId failed HTTP ${resp.code}")
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Direct Gemini REST $modelId exception", e)
+            }
+        }
+        null
+    }
+
+    private suspend fun tryGroqTranscribe(
+        keys: List<String>,
+        wavBytes: ByteArray,
+        language: String
+    ): String? = withContext(Dispatchers.IO) {
+        val langCode = when (language) {
+            "Bengali" -> "bn"
+            "Hindi" -> "hi"
+            "English" -> "en"
+            "Spanish" -> "es"
+            "French" -> "fr"
+            else -> ""
+        }
+        repeat(keys.size) {
+            val key = keys[groqKeyIndex % keys.size]
+            groqKeyIndex = (groqKeyIndex + 1) % keys.size
+            try {
+                val bodyBuilder = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart(
+                        "file",
+                        "speech.wav",
+                        wavBytes.toRequestBody("audio/wav".toMediaType())
+                    )
+                    .addFormDataPart("model", "whisper-large-v3-turbo")
+                if (langCode.isNotBlank()) {
+                    bodyBuilder.addFormDataPart("language", langCode)
+                }
+                val req = Request.Builder()
+                    .url("https://api.groq.com/openai/v1/audio/transcriptions")
+                    .addHeader("Authorization", "Bearer $key")
+                    .post(bodyBuilder.build())
+                    .build()
+
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val text = JSONObject(resp.body?.string().orEmpty()).optString("text").trim()
+                        if (text.isNotBlank()) return@withContext text
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Groq Whisper failed", e)
+            }
+        }
+        null
     }
 
     private suspend fun tryGroqChatWithRotation(
@@ -333,14 +595,14 @@ class LiaAiRepository {
                     } else if (resp.code == 429) {
                         Log.w(TAG, "Groq key rate-limited (429), rotating to next key.")
                     } else {
-                        Log.w(TAG, "Groq HTTP ${resp.code}, falling back to Firebase AI Logic.")
+                        Log.w(TAG, "Groq HTTP ${resp.code}, falling back.")
                         return@withContext null
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Groq request failed, falling back to Firebase AI Logic", e)
+                Log.w(TAG, "Groq request failed, falling back", e)
                 return@withContext null
             }
         }

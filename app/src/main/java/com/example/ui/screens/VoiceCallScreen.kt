@@ -72,6 +72,7 @@ import com.example.ui.theme.LocalLiaColors
 fun VoiceCallScreen(
     config: AssistantConfig,
     isListening: Boolean,
+    isSpeechDetected: Boolean,
     isSpeaking: Boolean,
     isLiveCallActive: Boolean,
     isMuted: Boolean,
@@ -87,6 +88,7 @@ fun VoiceCallScreen(
     onInterruptAndListen: () -> Unit,
     onToggleEarpiece: () -> Unit,
     onOpenPermissionsWizard: () -> Unit,
+    onOpenConnections: () -> Unit,
     onSelectPersonality: (String) -> Unit,
     onPreviewVoice: (VoiceProfile, VoiceFilterProfile) -> Unit,
     onSelectVoiceAndFilter: (voiceName: String, filterId: String) -> Unit,
@@ -311,7 +313,8 @@ fun VoiceCallScreen(
                     } else {
                         "${config.assistantName} is speaking (${activeFilter.title})..."
                     }
-                    isListening -> "Listening to you..."
+                    isSpeechDetected -> "Hearing your voice..."
+                    isListening -> "Listening silently..."
                     isLiveCallActive -> "Live call active..."
                     else -> "Tap the orb to start live call"
                 }
@@ -330,8 +333,8 @@ fun VoiceCallScreen(
                         permissionDenied -> "Grant microphone access to talk hands-free."
                         isMuted -> "Tap Mute or the orb to continue talking"
                         isSpeaking -> "Tap the orb anytime to interrupt"
-                        isEarpieceMode -> "Live call • Private earpiece audio"
-                        else -> "Live call • Just speak naturally, no mic tap needed"
+                        isEarpieceMode -> "Live call • Private earpiece • No mic beeps"
+                        else -> "Live call • Speak naturally anytime, zero mic beeps"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (isEarpieceMode) liaColors.accentGold else liaColors.textSecondary,
@@ -344,7 +347,7 @@ fun VoiceCallScreen(
                     modifier = Modifier
                         .fillMaxWidth(0.65f)
                         .height(24.dp),
-                    isActive = isListening || isSpeaking,
+                    isActive = isListening || isSpeaking || isSpeechDetected,
                     audioLevel = if (isSpeaking) 0.6f else audioLevel,
                     reduceMotion = config.reduceMotion
                 )
@@ -365,15 +368,26 @@ fun VoiceCallScreen(
                         border = BorderStroke(1.dp, liaColors.cardBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = displayMessage,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (aiStreamState is AiStreamState.Error) liaColors.dangerRed else liaColors.textPrimary,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = displayMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (aiStreamState is AiStreamState.Error) liaColors.dangerRed else liaColors.textPrimary,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                            if (aiStreamState is AiStreamState.Error &&
+                                aiStreamState.message.contains("Connections", ignoreCase = true)
+                            ) {
+                                TextButton(onClick = onOpenConnections) {
+                                    Text("Open Connections", color = liaColors.accentViolet)
+                                }
+                            }
+                        }
                     }
                 }
             }

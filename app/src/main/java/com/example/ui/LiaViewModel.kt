@@ -263,6 +263,121 @@ class LiaViewModel(
         }
     }
 
+    fun sendVoiceAudioTurn(
+        wavBytes: ByteArray,
+        onVoiceReplyReady: (String) -> Unit,
+        onNoSpeechDetected: () -> Unit,
+        onVoiceTurnFailed: (String) -> Unit
+    ) {
+        if (wavBytes.size <= 44) {
+            onNoSpeechDetected()
+            return
+        }
+
+        viewModelScope.launch {
+            _aiStreamState.value = AiStreamState.Loading
+            try {
+                val config = assistantConfig.value
+                val historySnapshot = activeMessages.value
+                val deviceControlStatus = phoneControlEngine.buildCapabilityContextForAi()
+
+                val audioResult = aiRepository.processVoiceAudioTurn(
+                    wavBytes = wavBytes,
+                    historyMessages = historySnapshot,
+                    config = config,
+                    localKeys = localApiKeys.value,
+                    deviceControlStatus = deviceControlStatus,
+                    onChunk = { partial ->
+                        val cleanPartial = PhoneControlEngine.stripPartialActionTags(partial)
+                            .replace("[[NO_SPEECH]]", "")
+                            .trim()
+                        if (cleanPartial.isNotBlank()) {
+                            _aiStreamState.value = AiStreamState.Streaming(cleanPartial)
+                        }
+                    }
+                )
+
+                if (audioResult.assistantReply.contains("[[NO_SPEECH]]")) {
+                    _aiStreamState.value = AiStreamState.Idle
+                    onNoSpeechDetected()
+                    return@launch
+                }
+
+                val parsed = PhoneControlEngine.parseReply(audioResult.assistantReply)
+                val report = if (parsed.actions.isNotEmpty()) {
+                    phoneControlEngine.executeActions(parsed.actions)
+                } else {
+                    null
+                }
+
+                val finalReply = buildString {
+                    val base = parsed.visibleText.ifBlank {
+                        report?.executedNotes?.joinToString(", ").orEmpty()
+                    }
+                    append(base)
+                    val screenInfo = report?.screenSummary
+                    if (!screenInfo.isNullOrBlank()) {
+                        if (isNotEmpty()) append("\n")
+                        append(screenInfo)
+                    }
+                }.trim()
+
+                if (!report?.missingPermissionHint.isNullOrBlank()) {
+                    _statusBanner.value = report?.missingPermissionHint
+                } else if (report != null && report.executedNotes.isNotEmpty()) {
+                    _statusBanner.value = report.executedNotes.joinToString(" • ")
+                }
+
+                if (finalReply.isNotBlank()) {
+                    var chatId = _activeChatId.value
+                    if (chatId.isNullOrBlank()) {
+                        val created = localRepository.createChatSession(
+                            title = audioResult.userTranscript.ifBlank { "Live Voice Call" }.take(48),
+                            personalityId = config.personalityId,
+                            preview = finalReply
+                        )
+                        chatId = created.getOrNull()
+                        if (!chatId.isNullOrBlank()) {
+                            _activeChatId.value = chatId
+                        }
+                    }
+                    if (!chatId.isNullOrBlank()) {
+                        localRepository.appendMessage(
+                            chatId = chatId,
+                            sender = "user",
+                            text = audioResult.userTranscript.ifBlank { "[Voice]" },
+                            mode = "voice"
+                        )
+                        localRepository.appendMessage(
+                            chatId = chatId,
+                            sender = "assistant",
+                            text = finalReply,
+                            mode = "voice"
+                        )
+                    }
+                    _aiStreamState.value = AiStreamState.Idle
+                    _lastVoiceReply.value = finalReply
+                    onVoiceReplyReady(finalReply)
+                } else {
+                    _aiStreamState.value = AiStreamState.Idle
+                    onNoSpeechDetected()
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Voice audio turn timed out", e)
+                val msg = "Connection timed out. Please speak again."
+                _aiStreamState.value = AiStreamState.Error(msg)
+                onVoiceTurnFailed(msg)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Voice audio turn failed", e)
+                val msg = e.localizedMessage ?: "Could not reach AI. Check internet or add a key in Connections."
+                _aiStreamState.value = AiStreamState.Error(msg)
+                onVoiceTurnFailed(msg)
+            }
+        }
+    }
+
     fun generateImageOrSketch(prompt: String, sourceBitmap: Bitmap?) {
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isBlank() && sourceBitmap == null) return
