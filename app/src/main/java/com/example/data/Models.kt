@@ -34,7 +34,7 @@ data class AssistantConfig(
     val voiceModel: String = "Gemini 4 Hydrogen",
     val speechSpeed: Double = 1.0,
     val voiceVolume: Long = 80L,
-    val listenOnOpen: Boolean = true,
+    val listenOnOpen: Boolean = false,
     val themeMode: String = "Dark",
     val orbStyle: String = "Classic",
     val homeCharacter: String = "original",

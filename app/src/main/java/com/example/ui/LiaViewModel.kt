@@ -14,6 +14,7 @@ import com.example.data.LiaAiRepository
 import com.example.data.LiaLocalRepository
 import com.example.data.LocalApiKeys
 import com.example.data.LocalKeysStore
+import com.example.data.PhoneControlEngine
 import com.example.data.TwoPartSystemPrompt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -55,7 +56,8 @@ sealed interface ImageGenState {
 class LiaViewModel(
     private val localRepository: LiaLocalRepository,
     private val aiRepository: LiaAiRepository,
-    private val localKeysStore: LocalKeysStore
+    private val localKeysStore: LocalKeysStore,
+    private val phoneControlEngine: PhoneControlEngine
 ) : ViewModel() {
 
     val assistantConfig: StateFlow<AssistantConfig> = localRepository
@@ -190,29 +192,57 @@ class LiaViewModel(
                     mode = mode
                 )
 
+                val deviceControlStatus = phoneControlEngine.buildCapabilityContextForAi()
                 val fullReply = aiRepository.streamChatReply(
                     historyMessages = historySnapshot,
                     userPrompt = cleanPrompt,
                     config = config,
                     mode = mode,
                     localKeys = localApiKeys.value,
+                    deviceControlStatus = deviceControlStatus,
                     onChunk = { partial ->
-                        _aiStreamState.value = AiStreamState.Streaming(partial)
+                        val cleanPartial = PhoneControlEngine.stripPartialActionTags(partial)
+                        _aiStreamState.value = AiStreamState.Streaming(cleanPartial)
                     }
                 )
 
-                if (fullReply.isNotBlank()) {
+                val parsed = PhoneControlEngine.parseReply(fullReply)
+                val report = if (parsed.actions.isNotEmpty()) {
+                    phoneControlEngine.executeActions(parsed.actions)
+                } else {
+                    null
+                }
+
+                val finalReply = buildString {
+                    val base = parsed.visibleText.ifBlank {
+                        report?.executedNotes?.joinToString(", ").orEmpty()
+                    }
+                    append(base)
+                    val screenInfo = report?.screenSummary
+                    if (!screenInfo.isNullOrBlank()) {
+                        if (isNotEmpty()) append("\n")
+                        append(screenInfo)
+                    }
+                }.trim()
+
+                if (!report?.missingPermissionHint.isNullOrBlank()) {
+                    _statusBanner.value = report?.missingPermissionHint
+                } else if (report != null && report.executedNotes.isNotEmpty()) {
+                    _statusBanner.value = report.executedNotes.joinToString(" • ")
+                }
+
+                if (finalReply.isNotBlank()) {
                     localRepository.appendMessage(
                         chatId = chatId,
                         sender = "assistant",
-                        text = fullReply,
+                        text = finalReply,
                         mode = mode
                     )
                     _aiStreamState.value = AiStreamState.Idle
                     if (mode == "voice") {
-                        _lastVoiceReply.value = fullReply
+                        _lastVoiceReply.value = finalReply
                     }
-                    onVoiceReplyReady?.invoke(fullReply)
+                    onVoiceReplyReady?.invoke(finalReply)
                 } else {
                     _aiStreamState.value = AiStreamState.Error("The model returned an empty response.")
                     onVoiceTurnFailed?.invoke()
@@ -334,6 +364,12 @@ class LiaViewModel(
         }
     }
 
+    fun markPermissionsSetupCompleted() {
+        viewModelScope.launch {
+            localKeysStore.setPermissionsSetupCompleted(true)
+        }
+    }
+
     fun deleteChat(chatId: String) {
         viewModelScope.launch {
             if (_activeChatId.value == chatId) {
@@ -362,13 +398,15 @@ class LiaViewModel(
         fun provideFactory(
             localRepository: LiaLocalRepository,
             aiRepository: LiaAiRepository,
-            localKeysStore: LocalKeysStore
+            localKeysStore: LocalKeysStore,
+            phoneControlEngine: PhoneControlEngine
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 LiaViewModel(
                     localRepository = localRepository,
                     aiRepository = aiRepository,
-                    localKeysStore = localKeysStore
+                    localKeysStore = localKeysStore,
+                    phoneControlEngine = phoneControlEngine
                 )
             }
         }

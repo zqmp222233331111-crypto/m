@@ -2,14 +2,13 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.AlarmClock
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -32,16 +31,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,7 +75,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.AssistantConfig
+import com.example.data.PhoneControlEngine
 import com.example.data.TwoPartSystemPrompt
 import com.example.ui.components.LiaGlassCard
 import com.example.ui.components.LiaSectionHeader
@@ -376,23 +385,38 @@ fun ChatsMemoryScreen(
 
 @Composable
 fun PhoneControlScreen(
+    phoneControlEngine: PhoneControlEngine,
+    onOpenPermissionsWizard: () -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
     val liaColors = LocalLiaColors.current
     val context = LocalContext.current
-    var micGranted by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-        )
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var snapshot by remember { mutableStateOf(phoneControlEngine.getPermissionSnapshot()) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                snapshot = phoneControlEngine.getPermissionSnapshot()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val micLauncher = rememberLauncherForActivityResult(
+
+    val permLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        micGranted = granted
+    ) {
+        snapshot = phoneControlEngine.getPermissionSnapshot()
+    }
+
+    val openAppSettings = {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)
+        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        runCatching { context.startActivity(intent) }
     }
 
     Column(
@@ -417,36 +441,89 @@ fun PhoneControlScreen(
                 modifier = Modifier.padding(horizontal = 0.dp)
             )
 
-            LiaGlassCard {
+            LiaGlassCard(borderColor = liaColors.accentViolet.copy(alpha = 0.6f)) {
                 SettingsRowItem(
-                    title = "Microphone Permission",
-                    subtitle = if (micGranted) {
-                        "Allowed — ready for hands-free live voice calls"
-                    } else {
-                        "Required for voice chat & live calls — tap to allow"
-                    },
-                    icon = Icons.Rounded.Mic,
-                    badgeText = if (micGranted) "Allowed" else "Allow",
-                    onClick = {
-                        if (!micGranted) {
-                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        } else {
-                            val intent = Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.fromParts("package", context.packageName, null)
-                            )
-                            runCatching { context.startActivity(intent) }
-                        }
-                    }
+                    title = "Step-by-Step Permissions Wizard",
+                    subtitle = "${snapshot.grantedCount} of 6 permissions allowed",
+                    icon = Icons.Rounded.Shield,
+                    badgeText = if (snapshot.allGranted) "Ready" else "Setup",
+                    onClick = onOpenPermissionsWizard
                 )
             }
 
-            Text(
-                text = "Launch quick device actions safely using standard Android system intents.",
-                style = MaterialTheme.typography.bodySmall,
-                color = liaColors.textSecondary
-            )
+            LiaSectionHeader(title = "VOICE & FULL CONTROL PERMISSIONS")
+            LiaGlassCard {
+                SettingsRowItem(
+                    title = "Accessibility (Full Phone Control)",
+                    subtitle = if (snapshot.accessibility) {
+                        "Active — can tap, scroll, type, read screen & navigate"
+                    } else {
+                        "Off — tap to enable LIA Phone Control in Accessibility"
+                    },
+                    icon = Icons.Rounded.AccessibilityNew,
+                    badgeText = if (snapshot.accessibility) "Allowed" else "Allow",
+                    onClick = { phoneControlEngine.openSystemSettings("accessibility") }
+                )
+                HorizontalDivider(color = liaColors.cardBorder.copy(alpha = 0.5f))
+                SettingsRowItem(
+                    title = "Microphone",
+                    subtitle = if (snapshot.microphone) "Allowed — ready for live voice calls" else "Tap to allow microphone",
+                    icon = Icons.Rounded.Mic,
+                    badgeText = if (snapshot.microphone) "Allowed" else "Allow",
+                    onClick = {
+                        if (!snapshot.microphone) permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        else openAppSettings()
+                    }
+                )
+                HorizontalDivider(color = liaColors.cardBorder.copy(alpha = 0.5f))
+                SettingsRowItem(
+                    title = "Phone Calls",
+                    subtitle = if (snapshot.callPhone) "Allowed — direct voice calling enabled" else "Tap to allow direct calling",
+                    icon = Icons.Rounded.Call,
+                    badgeText = if (snapshot.callPhone) "Allowed" else "Allow",
+                    onClick = {
+                        if (!snapshot.callPhone) permLauncher.launch(Manifest.permission.CALL_PHONE)
+                        else openAppSettings()
+                    }
+                )
+                HorizontalDivider(color = liaColors.cardBorder.copy(alpha = 0.5f))
+                SettingsRowItem(
+                    title = "Contacts",
+                    subtitle = if (snapshot.contacts) "Allowed — call & message contacts by name" else "Tap to allow contacts access",
+                    icon = Icons.Rounded.Contacts,
+                    badgeText = if (snapshot.contacts) "Allowed" else "Allow",
+                    onClick = {
+                        if (!snapshot.contacts) permLauncher.launch(Manifest.permission.READ_CONTACTS)
+                        else openAppSettings()
+                    }
+                )
+                HorizontalDivider(color = liaColors.cardBorder.copy(alpha = 0.5f))
+                SettingsRowItem(
+                    title = "Camera & Flashlight",
+                    subtitle = if (snapshot.camera) "Allowed — voice torch & camera ready" else "Tap to allow camera & torch",
+                    icon = Icons.Rounded.CameraAlt,
+                    badgeText = if (snapshot.camera) "Allowed" else "Allow",
+                    onClick = {
+                        if (!snapshot.camera) permLauncher.launch(Manifest.permission.CAMERA)
+                        else openAppSettings()
+                    }
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    HorizontalDivider(color = liaColors.cardBorder.copy(alpha = 0.5f))
+                    SettingsRowItem(
+                        title = "Notifications",
+                        subtitle = if (snapshot.notifications) "Allowed" else "Tap to allow notifications",
+                        icon = Icons.Rounded.Notifications,
+                        badgeText = if (snapshot.notifications) "Allowed" else "Allow",
+                        onClick = {
+                            if (!snapshot.notifications) permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            else openAppSettings()
+                        }
+                    )
+                }
+            }
 
+            LiaSectionHeader(title = "QUICK DEVICE ACTIONS")
             LiaGlassCard {
                 SettingsRowItem(
                     title = "Open Phone Dialer",

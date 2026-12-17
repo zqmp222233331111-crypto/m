@@ -76,6 +76,7 @@ fun VoiceCallScreen(
     isLiveCallActive: Boolean,
     isMuted: Boolean,
     isEarpieceMode: Boolean,
+    isAccessibilityEnabled: Boolean,
     audioLevel: Float,
     partialTranscript: String,
     lastVoiceReply: String,
@@ -85,6 +86,7 @@ fun VoiceCallScreen(
     onSetMuted: (Boolean) -> Unit,
     onInterruptAndListen: () -> Unit,
     onToggleEarpiece: () -> Unit,
+    onOpenPermissionsWizard: () -> Unit,
     onSelectPersonality: (String) -> Unit,
     onPreviewVoice: (VoiceProfile, VoiceFilterProfile) -> Unit,
     onSelectVoiceAndFilter: (voiceName: String, filterId: String) -> Unit,
@@ -229,6 +231,35 @@ fun VoiceCallScreen(
                             modifier = Modifier.size(18.dp)
                         )
                     }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isAccessibilityEnabled) {
+                        liaColors.readyTeal.copy(alpha = 0.16f)
+                    } else {
+                        liaColors.badgeAmberBg
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        if (isAccessibilityEnabled) liaColors.readyTeal.copy(alpha = 0.5f)
+                        else liaColors.accentGold.copy(alpha = 0.5f)
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onOpenPermissionsWizard)
+                        .testTag("voice_call_control_status_pill")
+                ) {
+                    Text(
+                        text = if (isAccessibilityEnabled) {
+                            "Phone Control Active • Speak any command"
+                        } else {
+                            "Enable Full Phone Control"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isAccessibilityEnabled) liaColors.readyTeal else liaColors.badgeAmberText,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
                 }
             }
 

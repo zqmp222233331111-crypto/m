@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">LIA AI</string>
+    <string name="accessibility_service_label">LIA Phone Control</string>
+    <string name="accessibility_service_description">Allows LIA to open apps, tap buttons, scroll, type text, read visible screen content, and control your phone hands-free.</string>
 </resources>

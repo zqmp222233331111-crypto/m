@@ -35,8 +35,9 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhoneInTalk
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -82,11 +83,12 @@ import com.example.ui.theme.PacificoFontFamily
 fun HomeScreen(
     config: AssistantConfig,
     isListening: Boolean,
+    isLiveCallActive: Boolean,
     audioLevel: Float,
     partialTranscript: String,
     onOpenMenu: () -> Unit,
     onOpenSettings: () -> Unit,
-    onTapToTalk: () -> Unit,
+    onStartLiveCall: () -> Unit,
     onAskAnythingSubmit: (String) -> Unit,
     onOpenChatMode: () -> Unit,
     onOpenCreateImageMode: () -> Unit,
@@ -103,20 +105,20 @@ fun HomeScreen(
     ) { granted ->
         if (granted) {
             micPermissionMessage = null
-            onTapToTalk()
+            onStartLiveCall()
         } else {
-            micPermissionMessage = "Microphone permission is needed to talk to ${config.assistantName}."
+            micPermissionMessage = "Microphone permission is needed for live calls with ${config.assistantName}."
         }
     }
 
-    val triggerMic = {
+    val triggerLiveCall = {
         val hasPerm = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (hasPerm) {
             micPermissionMessage = null
-            onTapToTalk()
+            onStartLiveCall()
         } else {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -288,7 +290,7 @@ fun HomeScreen(
                     )
                 }
 
-                // Glowing Circular Mic Button
+                // Glowing Circular Live Call Button
                 Box(
                     modifier = Modifier
                         .size(98.dp)
@@ -296,7 +298,7 @@ fun HomeScreen(
                         .background(
                             Brush.radialGradient(
                                 listOf(
-                                    if (isListening) liaColors.accentMagenta.copy(alpha = 0.35f)
+                                    if (isLiveCallActive || isListening) liaColors.accentMagenta.copy(alpha = 0.35f)
                                     else liaColors.accentPurple.copy(alpha = 0.25f),
                                     Color(0xFF150E2E)
                                 )
@@ -315,14 +317,14 @@ fun HomeScreen(
                             ),
                             shape = CircleShape
                         )
-                        .clickable(onClick = triggerMic)
-                        .testTag("home_tap_to_talk_button"),
+                        .clickable(onClick = triggerLiveCall)
+                        .testTag("home_live_call_button"),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Mic,
-                        contentDescription = "Tap to Talk",
-                        tint = if (isListening) liaColors.accentGold else Color.White.copy(alpha = 0.9f),
+                        imageVector = if (isLiveCallActive) Icons.Rounded.GraphicEq else Icons.Rounded.PhoneInTalk,
+                        contentDescription = "Start Live Call",
+                        tint = if (isLiveCallActive || isListening) liaColors.accentGold else Color.White.copy(alpha = 0.94f),
                         modifier = Modifier.size(34.dp)
                     )
                 }
@@ -332,15 +334,24 @@ fun HomeScreen(
 
             Text(
                 text = when {
-                    isListening && partialTranscript.isNotBlank() -> "\"$partialTranscript\""
-                    isListening -> "Listening..."
-                    else -> "Tap to Talk"
+                    isLiveCallActive && partialTranscript.isNotBlank() -> "\"$partialTranscript\""
+                    isLiveCallActive -> "Live Call Active • Tap to Open"
+                    else -> "Start Live Call"
                 },
                 style = MaterialTheme.typography.titleMedium,
-                color = if (isListening) liaColors.accentGold else liaColors.textPrimary,
+                color = if (isLiveCallActive) liaColors.accentGold else liaColors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 24.dp)
+            )
+
+            Text(
+                text = "Tap once for continuous voice conversation & phone control",
+                style = MaterialTheme.typography.labelSmall,
+                color = liaColors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp)
             )
 
             if (micPermissionMessage != null) {
@@ -352,13 +363,13 @@ fun HomeScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             AudioWaveformLine(
                 modifier = Modifier
                     .fillMaxWidth(0.58f)
                     .height(22.dp),
-                isActive = isListening,
+                isActive = isLiveCallActive || isListening,
                 audioLevel = audioLevel,
                 reduceMotion = config.reduceMotion
             )

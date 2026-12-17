@@ -1,12 +1,5 @@
 package com.example.ui
 
-import android.Manifest
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,20 +19,17 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -55,17 +45,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.LiaAccessibilityService
 import com.example.data.LiaAiRepository
 import com.example.data.LiaLocalRepository
 import com.example.data.LocalKeysStore
 import com.example.data.PersonalityCatalog
+import com.example.data.PhoneControlEngine
 import com.example.data.VoiceController
 import com.example.ui.components.FloatingBottomNavBar
 import com.example.ui.components.LiaIconTile
@@ -77,6 +68,7 @@ import com.example.ui.screens.ConnectionsScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LookAndFeelScreen
+import com.example.ui.screens.PermissionsSetupScreen
 import com.example.ui.screens.PersonalityScreen
 import com.example.ui.screens.PhoneControlScreen
 import com.example.ui.screens.SecretPromptStudioScreen
@@ -92,6 +84,7 @@ object LiaRoutes {
     const val HISTORY = "history"
     const val SETTINGS = "settings"
     const val VOICE_CALL = "voice_call"
+    const val PERMISSIONS_SETUP = "permissions_setup"
     const val PERSONALITY = "personality"
     const val CONNECTIONS = "connections"
     const val VOICE_LANGUAGE = "voice_language"
@@ -109,11 +102,13 @@ fun AppContent() {
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
 
+    val phoneControlEngine = remember { PhoneControlEngine(appContext) }
     val viewModelFactory = remember {
         LiaViewModel.provideFactory(
             localRepository = LiaLocalRepository(appContext),
             aiRepository = LiaAiRepository(),
-            localKeysStore = LocalKeysStore(appContext)
+            localKeysStore = LocalKeysStore(appContext),
+            phoneControlEngine = phoneControlEngine
         )
     }
     val viewModel: LiaViewModel = viewModel(factory = viewModelFactory)
@@ -141,6 +136,7 @@ fun AppContent() {
     val audioLevel by voiceController.audioLevel.collectAsStateWithLifecycle()
     val partialTranscript by voiceController.partialTranscript.collectAsStateWithLifecycle()
     val voiceError by voiceController.voiceError.collectAsStateWithLifecycle()
+    val isAccessibilityEnabled by LiaAccessibilityService.isConnectedFlow.collectAsStateWithLifecycle()
 
     val latestConfig by rememberUpdatedState(config)
     val latestElevenLabsKey by rememberUpdatedState(localKeys.elevenLabsKey)
@@ -150,7 +146,7 @@ fun AppContent() {
     val currentRoute = backStackEntry?.destination?.route ?: LiaRoutes.HOME
     val snackbarHostState = remember { SnackbarHostState() }
     var showQuickMenu by remember { mutableStateOf(false) }
-    var showStartupMicDialog by remember { mutableStateOf(false) }
+    var checkedInitialPermissions by remember { mutableStateOf(false) }
 
     val handleVoiceTurn: (String) -> Unit = { spokenText ->
         voiceController.notifyAiTurnStarted()
@@ -171,40 +167,29 @@ fun AppContent() {
         )
     }
 
-    val startVoiceTurn: () -> Unit = {
-        if (isListening) {
-            voiceController.stopListening()
-        } else {
-            voiceController.startListening(latestConfig.language, handleVoiceTurn)
-        }
-    }
-
     val startContinuousLiveCall: () -> Unit = {
         voiceController.startLiveCall(latestConfig.language, handleVoiceTurn)
     }
 
-    val startupMicLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            showStartupMicDialog = false
-            if (latestConfig.listenOnOpen && !isListening && !isLiveCallActive) {
-                startVoiceTurn()
-            }
-        } else {
-            showStartupMicDialog = true
+    val openLiveCallScreen: () -> Unit = {
+        if (currentRoute != LiaRoutes.VOICE_CALL) {
+            navController.navigate(LiaRoutes.VOICE_CALL)
+        } else if (!isLiveCallActive) {
+            startContinuousLiveCall()
         }
     }
 
-    LaunchedEffect(Unit) {
-        val hasMic = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasMic) {
-            startupMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        } else if (config.listenOnOpen && !isListening) {
-            startVoiceTurn()
+    // Show step-by-step Permissions Setup on first entry when permissions are incomplete.
+    // Never auto-start Live Call on app open; wait until the user clicks Start Live Call / Orb.
+    LaunchedEffect(localKeys.isLoaded) {
+        if (localKeys.isLoaded && !checkedInitialPermissions) {
+            checkedInitialPermissions = true
+            val snapshot = phoneControlEngine.getPermissionSnapshot()
+            if (!localKeys.permissionsSetupCompleted && !snapshot.allGranted) {
+                navController.navigate(LiaRoutes.PERMISSIONS_SETUP) {
+                    launchSingleTop = true
+                }
+            }
         }
     }
 
@@ -235,7 +220,13 @@ fun AppContent() {
             snackbarHost = {
                 SnackbarHost(
                     hostState = snackbarHostState,
-                    modifier = Modifier.padding(bottom = if (currentRoute == LiaRoutes.VOICE_CALL) 16.dp else 92.dp)
+                    modifier = Modifier.padding(
+                        bottom = if (currentRoute == LiaRoutes.VOICE_CALL || currentRoute == LiaRoutes.PERMISSIONS_SETUP) {
+                            16.dp
+                        } else {
+                            92.dp
+                        }
+                    )
                 )
             }
         ) { innerPadding ->
@@ -249,15 +240,30 @@ fun AppContent() {
                     startDestination = LiaRoutes.HOME,
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    composable(LiaRoutes.PERMISSIONS_SETUP) {
+                        PermissionsSetupScreen(
+                            assistantName = config.assistantName,
+                            phoneControlEngine = phoneControlEngine,
+                            onContinueToApp = {
+                                viewModel.markPermissionsSetupCompleted()
+                                val popped = navController.popBackStack()
+                                if (!popped) {
+                                    navigateToTopTab(LiaRoutes.HOME)
+                                }
+                            }
+                        )
+                    }
+
                     composable(LiaRoutes.HOME) {
                         HomeScreen(
                             config = config,
                             isListening = isListening,
+                            isLiveCallActive = isLiveCallActive,
                             audioLevel = audioLevel,
                             partialTranscript = partialTranscript,
                             onOpenMenu = { showQuickMenu = true },
                             onOpenSettings = { navigateToTopTab(LiaRoutes.SETTINGS) },
-                            onTapToTalk = startVoiceTurn,
+                            onStartLiveCall = openLiveCallScreen,
                             onAskAnythingSubmit = { text ->
                                 viewModel.setChatMode("chat")
                                 viewModel.sendMessage(text, mode = "chat")
@@ -344,6 +350,7 @@ fun AppContent() {
                             isLiveCallActive = isLiveCallActive,
                             isMuted = isCallMuted,
                             isEarpieceMode = isEarpieceMode,
+                            isAccessibilityEnabled = isAccessibilityEnabled,
                             audioLevel = audioLevel,
                             partialTranscript = partialTranscript,
                             lastVoiceReply = lastVoiceReply,
@@ -353,6 +360,7 @@ fun AppContent() {
                             onSetMuted = { muted -> voiceController.setCallMuted(muted) },
                             onInterruptAndListen = { voiceController.interruptAndListen() },
                             onToggleEarpiece = { voiceController.toggleEarpieceMode() },
+                            onOpenPermissionsWizard = { navController.navigate(LiaRoutes.PERMISSIONS_SETUP) },
                             onSelectPersonality = { id ->
                                 viewModel.updateAssistantConfig { it.copy(personalityId = id) }
                             },
@@ -444,7 +452,11 @@ fun AppContent() {
                     }
 
                     composable(LiaRoutes.PHONE_CONTROL) {
-                        PhoneControlScreen(onBack = { navController.popBackStack() })
+                        PhoneControlScreen(
+                            phoneControlEngine = phoneControlEngine,
+                            onOpenPermissionsWizard = { navController.navigate(LiaRoutes.PERMISSIONS_SETUP) },
+                            onBack = { navController.popBackStack() }
+                        )
                     }
 
                     composable(LiaRoutes.ABOUT) {
@@ -467,7 +479,7 @@ fun AppContent() {
                     }
                 }
 
-                if (currentRoute != LiaRoutes.VOICE_CALL) {
+                if (currentRoute != LiaRoutes.VOICE_CALL && currentRoute != LiaRoutes.PERMISSIONS_SETUP) {
                     val selectedTab = when (currentRoute) {
                         LiaRoutes.HOME -> MainNavTab.HOME
                         LiaRoutes.CHAT -> MainNavTab.CHAT
@@ -486,7 +498,7 @@ fun AppContent() {
                                 MainNavTab.SETTINGS -> navigateToTopTab(LiaRoutes.SETTINGS)
                             }
                         },
-                        onOrbClicked = { navController.navigate(LiaRoutes.VOICE_CALL) },
+                        onOrbClicked = openLiveCallScreen,
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }
@@ -522,12 +534,21 @@ fun AppContent() {
                         }
                     )
                     QuickMenuRow(
-                        title = "Real-Time Voice Call",
-                        subtitle = "Open the interactive glowing orb",
+                        title = "Real-Time Live Call",
+                        subtitle = "Start continuous hands-free conversation",
                         icon = Icons.Rounded.GraphicEq,
                         onClick = {
                             showQuickMenu = false
-                            navController.navigate(LiaRoutes.VOICE_CALL)
+                            openLiveCallScreen()
+                        }
+                    )
+                    QuickMenuRow(
+                        title = "Permissions & Phone Control",
+                        subtitle = "Microphone, Call, Contacts & Accessibility setup",
+                        icon = Icons.Rounded.Shield,
+                        onClick = {
+                            showQuickMenu = false
+                            navController.navigate(LiaRoutes.PERMISSIONS_SETUP)
                         }
                     )
                     QuickMenuRow(
@@ -582,53 +603,6 @@ fun AppContent() {
                     Spacer(modifier = Modifier.height(14.dp))
                 }
             }
-        }
-
-        if (showStartupMicDialog) {
-            AlertDialog(
-                onDismissRequest = { showStartupMicDialog = false },
-                containerColor = liaColors.surfaceCard,
-                icon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Mic,
-                        contentDescription = null,
-                        tint = liaColors.accentViolet
-                    )
-                },
-                title = {
-                    Text(
-                        text = "Microphone Access Required",
-                        color = liaColors.textPrimary
-                    )
-                },
-                text = {
-                    Text(
-                        text = "Allow microphone permission so you can talk hands-free with ${config.assistantName} in real-time voice calls.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = liaColors.textSecondary
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        showStartupMicDialog = false
-                        val intent = Intent(
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            Uri.fromParts("package", context.packageName, null)
-                        )
-                        runCatching { context.startActivity(intent) }
-                    }) {
-                        Text("Open Settings", color = liaColors.accentViolet)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = {
-                        showStartupMicDialog = false
-                        startupMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }) {
-                        Text("Allow Mic", color = liaColors.accentGold)
-                    }
-                }
-            )
         }
     }
 }

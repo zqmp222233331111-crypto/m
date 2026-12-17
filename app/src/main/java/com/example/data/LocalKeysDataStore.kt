@@ -16,7 +16,9 @@ data class LocalApiKeys(
     val geminiKey: String = "",
     val groqKeys: String = "",
     val elevenLabsKey: String = "",
-    val secretStudioUnlocked: Boolean = false
+    val secretStudioUnlocked: Boolean = false,
+    val permissionsSetupCompleted: Boolean = false,
+    val isLoaded: Boolean = false
 )
 
 class LocalKeysStore(context: Context) {
@@ -27,6 +29,7 @@ class LocalKeysStore(context: Context) {
         val GROQ_KEYS = stringPreferencesKey("groq_keys")
         val ELEVEN_LABS_KEY = stringPreferencesKey("eleven_labs_key")
         val SECRET_UNLOCKED = booleanPreferencesKey("secret_studio_unlocked")
+        val PERMISSIONS_SETUP_COMPLETED = booleanPreferencesKey("permissions_setup_completed")
     }
 
     val localKeysFlow: Flow<LocalApiKeys> = dataStore.data.map { prefs ->
@@ -34,7 +37,9 @@ class LocalKeysStore(context: Context) {
             geminiKey = prefs[Keys.GEMINI_KEY].orEmpty(),
             groqKeys = prefs[Keys.GROQ_KEYS].orEmpty(),
             elevenLabsKey = prefs[Keys.ELEVEN_LABS_KEY].orEmpty(),
-            secretStudioUnlocked = prefs[Keys.SECRET_UNLOCKED] ?: false
+            secretStudioUnlocked = prefs[Keys.SECRET_UNLOCKED] ?: false,
+            permissionsSetupCompleted = prefs[Keys.PERMISSIONS_SETUP_COMPLETED] ?: false,
+            isLoaded = true
         )
     }
 
@@ -52,5 +57,9 @@ class LocalKeysStore(context: Context) {
 
     suspend fun setSecretStudioUnlocked(unlocked: Boolean) {
         dataStore.edit { it[Keys.SECRET_UNLOCKED] = unlocked }
+    }
+
+    suspend fun setPermissionsSetupCompleted(completed: Boolean) {
+        dataStore.edit { it[Keys.PERMISSIONS_SETUP_COMPLETED] = completed }
     }
 }

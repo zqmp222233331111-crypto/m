@@ -226,41 +226,31 @@ fun VoiceLanguageScreen(
                 )
             }
 
-            LiaSectionHeader(title = "LISTENING")
+            LiaSectionHeader(title = "LIVE CALL MODE")
             LiaGlassCard {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     LiaIconTile(
                         icon = Icons.Rounded.RecordVoiceOver,
-                        contentDescription = "Listen when app opens"
+                        contentDescription = "Continuous live call"
                     )
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Listen when the app opens",
+                            text = "Continuous hands-free live call",
                             style = MaterialTheme.typography.titleMedium,
                             color = liaColors.textPrimary
                         )
                         Text(
-                            text = "Starts listening as soon as you open ${config.assistantName}",
+                            text = "Tap Start Live Call on Home or the center orb to speak continuously without tapping mic each turn.",
                             style = MaterialTheme.typography.bodySmall,
                             color = liaColors.textSecondary
                         )
                     }
-                    Switch(
-                        checked = config.listenOnOpen,
-                        onCheckedChange = { enabled ->
-                            onUpdateConfig { it.copy(listenOnOpen = enabled) }
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = liaColors.accentPurple
-                        )
-                    )
                 }
             }
         }

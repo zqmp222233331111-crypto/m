@@ -68,7 +68,8 @@ class LiaAiRepository {
 
     fun buildTwoPartSystemPrompt(
         config: AssistantConfig,
-        mode: String = "chat"
+        mode: String = "chat",
+        deviceControlStatus: String = ""
     ): TwoPartSystemPrompt {
         val baseCore = config.secretPartOneSystemPrompt
             .ifBlank { AssistantConfig.DEFAULT_PART_ONE_CORE_PROMPT }
@@ -93,6 +94,36 @@ class LiaAiRepository {
 
         val preset = PersonalityCatalog.findById(config.personalityId)
 
+        val phoneControlGuidance = """
+            [PHONE & ACCESSIBILITY CONTROL]
+            You can directly control the user's Android phone whenever they ask to perform a task on the device.
+            First write a brief, natural spoken confirmation in the user's language (never mention JSON or action tags).
+            Then append one or more action blocks at the very end using EXACTLY this format:
+            [[ACTION:{"type":"..."}]]
+            Supported action objects:
+            - {"type":"open_app","app":"YouTube"}
+            - {"type":"call","target":"Mom or 017..."}
+            - {"type":"send_sms","recipient":"Mom","message":"Hello"}
+            - {"type":"whatsapp","recipient":"Rahim","message":"Hi"}
+            - {"type":"search_web","query":"weather in Dhaka"}
+            - {"type":"search_youtube","query":"Bangla song"}
+            - {"type":"play_music","query":"lofi beats"}
+            - {"type":"set_alarm","hour":7,"minute":30,"label":"Wake up"}
+            - {"type":"set_timer","seconds":300,"label":"Tea"}
+            - {"type":"flashlight","enabled":true}
+            - {"type":"volume","action":"up|down|mute|unmute|max"}
+            - {"type":"media","action":"play|pause|next|previous"}
+            - {"type":"open_settings","panel":"wifi|bluetooth|display|sound|battery|location|accessibility|general"}
+            - {"type":"open_camera","video":false}
+            - {"type":"tap","target":"Button or visible text"}
+            - {"type":"type_text","text":"text to type","field":"optional hint"}
+            - {"type":"scroll","direction":"down|up|left|right"}
+            - {"type":"system_nav","action":"back|home|recents|notifications|quick_settings|screenshot|lock_screen"}
+            - {"type":"read_screen"}
+            Only output [[ACTION:...]] when the user asks you to perform a phone/app/screen action.
+            ${if (deviceControlStatus.isNotBlank()) "\n$deviceControlStatus" else ""}
+        """.trimIndent()
+
         val partOneBuilder = StringBuilder()
         partOneBuilder.appendLine("[PART 1 — CORE SYSTEM PROMPT]")
         partOneBuilder.appendLine(baseCore.trim())
@@ -103,6 +134,8 @@ class LiaAiRepository {
         if (config.personalityId != "custom") {
             partOneBuilder.appendLine("Active Personality (${preset.title}): ${preset.systemInstruction}")
         }
+        partOneBuilder.appendLine()
+        partOneBuilder.appendLine(phoneControlGuidance)
 
         val partTwoBuilder = StringBuilder()
         if (config.personalityId == "custom") {
@@ -191,9 +224,10 @@ class LiaAiRepository {
         config: AssistantConfig,
         mode: String,
         localKeys: LocalApiKeys,
+        deviceControlStatus: String = "",
         onChunk: (String) -> Unit
     ): String {
-        val systemPrompt = buildTwoPartSystemPrompt(config, mode).combinedInstruction
+        val systemPrompt = buildTwoPartSystemPrompt(config, mode, deviceControlStatus).combinedInstruction
 
         // Optional BYOK Groq path for fast typed chat if user saved Groq keys in Connections
         val groqKeyList = localKeys.groqKeys
