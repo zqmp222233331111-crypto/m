@@ -106,7 +106,7 @@ fun AppContent() {
     val viewModelFactory = remember {
         LiaViewModel.provideFactory(
             localRepository = LiaLocalRepository(appContext),
-            aiRepository = LiaAiRepository(),
+            aiRepository = LiaAiRepository(appContext),
             localKeysStore = LocalKeysStore(appContext),
             phoneControlEngine = phoneControlEngine
         )
@@ -165,8 +165,17 @@ fun AppContent() {
                 voiceController.resumeLiveCallIfNeeded(180L)
             },
             onVoiceTurnFailed = { spokenError ->
+                val shortSpeech = if (
+                    spokenError.contains("Connections", ignoreCase = true) ||
+                    spokenError.contains("Firebase", ignoreCase = true) ||
+                    spokenError.contains("API", ignoreCase = true)
+                ) {
+                    "Please check your AI connection settings."
+                } else {
+                    spokenError
+                }
                 voiceController.speak(
-                    text = spokenError,
+                    text = shortSpeech,
                     config = latestConfig,
                     elevenLabsKey = "",
                     scope = null
@@ -374,6 +383,9 @@ fun AppContent() {
                             onSelectPersonality = { id ->
                                 viewModel.updateAssistantConfig { it.copy(personalityId = id) }
                             },
+                            onSaveCustomMode = { name, rel, desc ->
+                                viewModel.saveCustomModeProfile(name, rel, desc)
+                            },
                             onPreviewVoice = { profile, filter ->
                                 voiceController.previewVoice(profile, filter, config.speechSpeed.toFloat())
                             },
@@ -398,13 +410,8 @@ fun AppContent() {
                             onSelectPersonality = { id ->
                                 viewModel.updateAssistantConfig { it.copy(personalityId = id) }
                             },
-                            onSaveCustomPersonality = { customText ->
-                                viewModel.updateAssistantConfig {
-                                    it.copy(
-                                        personalityId = "custom",
-                                        customPersonalityPrompt = customText
-                                    )
-                                }
+                            onSaveCustomMode = { name, rel, desc ->
+                                viewModel.saveCustomModeProfile(name, rel, desc)
                             },
                             onOpenSecretStudio = { navController.navigate(LiaRoutes.SECRET_STUDIO) }
                         )

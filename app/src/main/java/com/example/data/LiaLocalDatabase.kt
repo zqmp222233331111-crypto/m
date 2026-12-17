@@ -12,6 +12,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "chat_sessions")
@@ -52,6 +54,8 @@ data class AssistantConfigEntity(
     @PrimaryKey val id: Int = 1,
     val assistantName: String,
     val personalityId: String,
+    val customUserName: String,
+    val customRelationship: String,
     val customPersonalityPrompt: String,
     val secretPartOneSystemPrompt: String,
     val secretPartTwoCustomPrompt: String,
@@ -109,7 +113,7 @@ interface LiaDao {
         ChatMessageEntity::class,
         AssistantConfigEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class LiaDatabase : RoomDatabase() {
@@ -119,13 +123,23 @@ abstract class LiaDatabase : RoomDatabase() {
         @Volatile
         private var instance: LiaDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE assistant_config ADD COLUMN customUserName TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE assistant_config ADD COLUMN customRelationship TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): LiaDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     LiaDatabase::class.java,
                     "lia_local_db"
-                ).build().also { instance = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { instance = it }
             }
         }
     }

@@ -16,18 +16,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
@@ -65,6 +69,7 @@ import com.example.data.VoiceFilterProfile
 import com.example.data.VoiceProfile
 import com.example.ui.AiStreamState
 import com.example.ui.components.AudioWaveformLine
+import com.example.ui.components.CustomModeEditorDialog
 import com.example.ui.components.GlowingOrbCanvas
 import com.example.ui.theme.LocalLiaColors
 
@@ -90,6 +95,7 @@ fun VoiceCallScreen(
     onOpenPermissionsWizard: () -> Unit,
     onOpenConnections: () -> Unit,
     onSelectPersonality: (String) -> Unit,
+    onSaveCustomMode: (userName: String, relationship: String, description: String) -> Unit,
     onPreviewVoice: (VoiceProfile, VoiceFilterProfile) -> Unit,
     onSelectVoiceAndFilter: (voiceName: String, filterId: String) -> Unit,
     onEndCall: () -> Unit,
@@ -100,6 +106,7 @@ fun VoiceCallScreen(
     val liaColors = LocalLiaColors.current
     val context = LocalContext.current
     var showPersonalityPicker by remember { mutableStateOf(false) }
+    var showCustomEditor by remember { mutableStateOf(false) }
     var showVoiceFilterPicker by remember { mutableStateOf(false) }
     var permissionDenied by remember { mutableStateOf(false) }
     val activeFilter = VoiceFilterCatalog.findById(config.voiceFilter)
@@ -306,6 +313,7 @@ fun VoiceCallScreen(
                 val statusLabel = when {
                     permissionDenied -> "Microphone permission required"
                     isMuted -> "Call muted"
+                    aiStreamState is AiStreamState.Error -> "Connection needed"
                     aiStreamState is AiStreamState.Loading -> "${config.assistantName} is thinking..."
                     aiStreamState is AiStreamState.Streaming -> "${config.assistantName} is replying..."
                     isSpeaking -> if (activeFilter.id == "natural") {
@@ -381,7 +389,9 @@ fun VoiceCallScreen(
                                 textAlign = TextAlign.Center
                             )
                             if (aiStreamState is AiStreamState.Error &&
-                                aiStreamState.message.contains("Connections", ignoreCase = true)
+                                (aiStreamState.message.contains("Connections", ignoreCase = true) ||
+                                    aiStreamState.message.contains("key", ignoreCase = true) ||
+                                    aiStreamState.message.contains("Firebase", ignoreCase = true))
                             ) {
                                 TextButton(onClick = onOpenConnections) {
                                     Text("Open Connections", color = liaColors.accentViolet)
@@ -543,32 +553,68 @@ fun VoiceCallScreen(
                 Text("Switch Personality", color = liaColors.textPrimary)
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 400.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     PersonalityCatalog.presets.forEach { preset ->
+                        val isCustom = preset.id == "custom"
+                        val openPreset: () -> Unit = {
+                            onSelectPersonality(preset.id)
+                            showPersonalityPicker = false
+                            if (isCustom) {
+                                if (isLiveCallActive) onSetMuted(true)
+                                showCustomEditor = true
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onSelectPersonality(preset.id)
-                                    showPersonalityPicker = false
-                                }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                .clickable(onClick = openPreset)
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("switch_personality_${preset.id}"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
                                 selected = config.personalityId == preset.id,
-                                onClick = {
-                                    onSelectPersonality(preset.id)
-                                    showPersonalityPicker = false
-                                }
+                                onClick = openPreset
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = preset.title,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = liaColors.textPrimary
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = preset.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (isCustom) liaColors.accentViolet else liaColors.textPrimary,
+                                    fontWeight = if (isCustom) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                                if (isCustom) {
+                                    val customSummary = buildList {
+                                        if (config.customUserName.isNotBlank()) add(config.customUserName)
+                                        if (config.customRelationship.isNotBlank()) add(config.customRelationship)
+                                    }.joinToString(" • ").ifBlank {
+                                        "Set Name, Relationship & Full Details"
+                                    }
+                                    Text(
+                                        text = customSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = liaColors.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (isCustom) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "Edit Custom Mode",
+                                    tint = liaColors.accentViolet,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -577,6 +623,22 @@ fun VoiceCallScreen(
                 TextButton(onClick = { showPersonalityPicker = false }) {
                     Text("Close", color = liaColors.accentViolet)
                 }
+            }
+        )
+    }
+
+    if (showCustomEditor) {
+        CustomModeEditorDialog(
+            assistantName = config.assistantName,
+            initialUserName = config.customUserName,
+            initialRelationship = config.customRelationship,
+            initialDescription = config.customPersonalityPrompt,
+            onDismiss = {
+                showCustomEditor = false
+                if (isLiveCallActive) onSetMuted(false)
+            },
+            onSave = { name, rel, desc ->
+                onSaveCustomMode(name, rel, desc)
             }
         )
     }

@@ -27,13 +27,17 @@ class LiaLocalRepository(
             val safeVol = config.voiceVolume.coerceIn(0L, 100L)
             val safePart1 = config.secretPartOneSystemPrompt.take(8000)
             val safePart2 = config.secretPartTwoCustomPrompt.take(8000)
-            val safeCustomPersona = config.customPersonalityPrompt.take(4000)
+            val safeCustomUserName = config.customUserName.trim().take(80)
+            val safeCustomRelation = config.customRelationship.trim().take(120)
+            val safeCustomPersona = config.customPersonalityPrompt.take(25000)
             val safeFilter = config.voiceFilter.takeIf { it in VoiceFilterCatalog.validIds } ?: "natural"
 
             val entity = AssistantConfigEntity(
                 id = 1,
                 assistantName = safeName,
                 personalityId = config.personalityId.ifBlank { "normal" }.take(40),
+                customUserName = safeCustomUserName,
+                customRelationship = safeCustomRelation,
                 customPersonalityPrompt = safeCustomPersona,
                 secretPartOneSystemPrompt = safePart1,
                 secretPartTwoCustomPrompt = safePart2,
@@ -174,6 +178,8 @@ private fun ChatMessageEntity.toModel() = ChatMessage(
 private fun AssistantConfigEntity.toModel() = AssistantConfig(
     assistantName = assistantName,
     personalityId = personalityId,
+    customUserName = customUserName,
+    customRelationship = customRelationship,
     customPersonalityPrompt = customPersonalityPrompt,
     secretPartOneSystemPrompt = secretPartOneSystemPrompt,
     secretPartTwoCustomPrompt = secretPartTwoCustomPrompt,

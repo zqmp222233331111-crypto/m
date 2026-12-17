@@ -23,6 +23,8 @@ data class ChatMessage(
 data class AssistantConfig(
     val assistantName: String = "Lia",
     val personalityId: String = "normal",
+    val customUserName: String = "",
+    val customRelationship: String = "",
     val customPersonalityPrompt: String = "",
     val secretPartOneSystemPrompt: String = DEFAULT_PART_ONE_CORE_PROMPT,
     // Intentionally blank by default so the owner writes their own Custom Mode rules

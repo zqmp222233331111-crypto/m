@@ -43,8 +43,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -67,6 +65,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.example.data.AssistantConfig
 import com.example.data.PersonalityCatalog
+import com.example.ui.components.CustomModeEditorDialog
 import com.example.ui.components.GlowingOrbCanvas
 import com.example.ui.components.LiaGlassCard
 import com.example.ui.components.LiaIconTile
@@ -80,16 +79,13 @@ fun PersonalityScreen(
     secretStudioUnlocked: Boolean,
     onBack: () -> Unit,
     onSelectPersonality: (String) -> Unit,
-    onSaveCustomPersonality: (String) -> Unit,
+    onSaveCustomMode: (userName: String, relationship: String, description: String) -> Unit,
     onOpenSecretStudio: () -> Unit
 ) {
     BackHandler { onBack() }
 
     val liaColors = LocalLiaColors.current
     var showCustomEditor by remember { mutableStateOf(false) }
-    var customDraft by remember(config.customPersonalityPrompt) {
-        mutableStateOf(config.customPersonalityPrompt)
-    }
 
     Column(
         modifier = Modifier
@@ -161,8 +157,13 @@ fun PersonalityScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = liaColors.textPrimary
                             )
-                            val desc = if (preset.id == "custom" && config.customPersonalityPrompt.isNotBlank()) {
-                                config.customPersonalityPrompt
+                            val desc = if (preset.id == "custom") {
+                                val parts = buildList {
+                                    if (config.customUserName.isNotBlank()) add("Name: ${config.customUserName}")
+                                    if (config.customRelationship.isNotBlank()) add("Relation: ${config.customRelationship}")
+                                    if (config.customPersonalityPrompt.isNotBlank()) add(config.customPersonalityPrompt)
+                                }
+                                if (parts.isNotEmpty()) parts.joinToString(" • ") else preset.description
                             } else {
                                 preset.description
                             }
@@ -224,59 +225,13 @@ fun PersonalityScreen(
     }
 
     if (showCustomEditor) {
-        AlertDialog(
-            onDismissRequest = { showCustomEditor = false },
-            containerColor = liaColors.surfaceCard,
-            title = {
-                Text("Custom Personality", color = liaColors.textPrimary)
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Write your own custom instructions for how ${config.assistantName} should talk. " +
-                            "Part 2 rules from your Secret Prompt Studio also apply automatically in Custom mode.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = liaColors.textSecondary
-                    )
-                    OutlinedTextField(
-                        value = customDraft,
-                        onValueChange = { customDraft = it },
-                        placeholder = {
-                            Text(
-                                text = "Write your custom personality instructions here...",
-                                color = liaColors.textSecondary
-                            )
-                        },
-                        minLines = 4,
-                        maxLines = 8,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = liaColors.accentViolet,
-                            unfocusedBorderColor = liaColors.cardBorder,
-                            focusedTextColor = liaColors.textPrimary,
-                            unfocusedTextColor = liaColors.textPrimary
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("custom_personality_input")
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onSaveCustomPersonality(customDraft)
-                        showCustomEditor = false
-                    },
-                    modifier = Modifier.testTag("save_custom_personality_button")
-                ) {
-                    Text("Save", color = liaColors.accentViolet)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCustomEditor = false }) {
-                    Text("Cancel", color = liaColors.textSecondary)
-                }
-            }
+        CustomModeEditorDialog(
+            assistantName = config.assistantName,
+            initialUserName = config.customUserName,
+            initialRelationship = config.customRelationship,
+            initialDescription = config.customPersonalityPrompt,
+            onDismiss = { showCustomEditor = false },
+            onSave = onSaveCustomMode
         )
     }
 }

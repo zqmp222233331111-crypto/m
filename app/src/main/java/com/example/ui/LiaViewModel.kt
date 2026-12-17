@@ -423,6 +423,27 @@ class LiaViewModel(
         }
     }
 
+    fun saveCustomModeProfile(
+        userName: String,
+        relationship: String,
+        description: String
+    ) {
+        viewModelScope.launch {
+            val updated = assistantConfig.value.copy(
+                personalityId = "custom",
+                customUserName = userName.trim(),
+                customRelationship = relationship.trim(),
+                customPersonalityPrompt = description.trim()
+            )
+            val res = localRepository.saveAssistantConfig(updated)
+            _statusBanner.value = if (res.isSuccess) {
+                "Custom Mode saved! Active now."
+            } else {
+                res.exceptionOrNull()?.localizedMessage ?: "Failed to save Custom Mode."
+            }
+        }
+    }
+
     fun saveTwoPartSecretPrompts(
         partOneCore: String,
         partTwoCustom: String
