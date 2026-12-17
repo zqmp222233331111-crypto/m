@@ -372,7 +372,7 @@ fun SettingsScreen(
             LiaGlassCard {
                 SettingsRowItem(
                     title = "Privacy & about",
-                    subtitle = "Your data, version, account",
+                    subtitle = "Your data, privacy & version",
                     icon = Icons.Rounded.Security,
                     testTag = "settings_about_row",
                     onClick = onOpenAbout

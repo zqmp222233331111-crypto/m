@@ -36,7 +36,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,18 +47,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.auth.AuthScreen
-import com.example.auth.authStateFlow
-import com.example.auth.signOut
 import com.example.data.LiaAiRepository
-import com.example.data.LiaFirestoreRepository
+import com.example.data.LiaLocalRepository
 import com.example.data.LocalKeysStore
 import com.example.data.PersonalityCatalog
 import com.example.data.VoiceController
@@ -81,9 +76,6 @@ import com.example.ui.screens.VoiceCallScreen
 import com.example.ui.screens.VoiceLanguageScreen
 import com.example.ui.theme.LiaTheme
 import com.example.ui.theme.LocalLiaColors
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
 
 object LiaRoutes {
     const val HOME = "home"
@@ -101,44 +93,24 @@ object LiaRoutes {
     const val SECRET_STUDIO = "secret_studio"
 }
 
-@Composable
-fun AppContent() {
-    val currentUser by Firebase.auth
-        .authStateFlow()
-        .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
-
-    val user = currentUser
-    if (user == null) {
-        LiaTheme(themeMode = "Dark") {
-            AuthScreen(onAuthSuccess = {})
-        }
-    } else {
-        key(user.uid) {
-            AuthenticatedLiaApp(user = user)
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AuthenticatedLiaApp(user: FirebaseUser) {
+fun AppContent() {
     val context = LocalContext.current
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    val viewModelFactory = remember(user.uid) {
+    val viewModelFactory = remember {
         LiaViewModel.provideFactory(
-            firestoreRepository = LiaFirestoreRepository(appContext),
+            localRepository = LiaLocalRepository(appContext),
             aiRepository = LiaAiRepository(),
-            localKeysStore = LocalKeysStore(appContext),
-            currentUserId = user.uid
+            localKeysStore = LocalKeysStore(appContext)
         )
     }
-    val viewModel: LiaViewModel = viewModel(key = user.uid, factory = viewModelFactory)
+    val viewModel: LiaViewModel = viewModel(factory = viewModelFactory)
 
-    val voiceController = remember(user.uid) { VoiceController(appContext) }
-    DisposableEffect(user.uid) {
+    val voiceController = remember { VoiceController(appContext) }
+    DisposableEffect(Unit) {
         onDispose { voiceController.release() }
     }
 
@@ -434,13 +406,7 @@ private fun AuthenticatedLiaApp(user: FirebaseUser) {
                     composable(LiaRoutes.ABOUT) {
                         AboutScreen(
                             config = config,
-                            userEmail = user.email,
-                            onBack = { navController.popBackStack() },
-                            onSignOut = {
-                                voiceController.stopListening()
-                                voiceController.stopSpeaking()
-                                signOut(credentialManager = credentialManager, scope = scope)
-                            }
+                            onBack = { navController.popBackStack() }
                         )
                     }
 

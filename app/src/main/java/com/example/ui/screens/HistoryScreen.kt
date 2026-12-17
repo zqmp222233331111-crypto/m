@@ -50,6 +50,7 @@ import com.example.ui.UiState
 import com.example.ui.components.LiaIconTile
 import com.example.ui.theme.LocalLiaColors
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 @Composable
@@ -214,9 +215,7 @@ fun HistoryScreen(
                                                 )
                                             }
                                             Spacer(modifier = Modifier.height(4.dp))
-                                            val timeText = session.updatedAt?.toDate()?.let {
-                                                dateFormatter.format(it)
-                                            }.orEmpty()
+                                            val timeText = dateFormatter.format(Date(session.updatedAtMillis))
                                             Text(
                                                 text = "${PersonalityCatalog.findById(session.personality).title} • ${session.messageCount} msgs • $timeText",
                                                 style = MaterialTheme.typography.labelSmall,

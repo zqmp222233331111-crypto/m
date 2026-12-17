@@ -1,40 +1,26 @@
 package com.example.data
 
-import androidx.annotation.Keep
-import com.google.firebase.Timestamp
-import com.google.firebase.firestore.DocumentId
-import com.google.firebase.firestore.IgnoreExtraProperties
-import com.google.firebase.firestore.ServerTimestamp
-
-@Keep
-@IgnoreExtraProperties
 data class ChatSession(
-    @DocumentId val id: String = "",
-    val userId: String = "",
+    val id: String = "",
     val title: String = "",
     val lastMessagePreview: String = "",
     val personality: String = "normal",
     val messageCount: Long = 0L,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
-@Keep
-@IgnoreExtraProperties
 data class ChatMessage(
-    @DocumentId val id: String = "",
-    val userId: String = "",
+    val id: String = "",
+    val chatId: String = "",
     val sender: String = "user",
     val text: String = "",
     val mode: String = "chat",
     val hasImage: Boolean = false,
-    @ServerTimestamp val createdAt: Timestamp? = null
+    val createdAtMillis: Long = System.currentTimeMillis()
 )
 
-@Keep
-@IgnoreExtraProperties
 data class AssistantConfig(
-    val userId: String = "",
     val assistantName: String = "Lia",
     val personalityId: String = "normal",
     val customPersonalityPrompt: String = "",
@@ -53,8 +39,7 @@ data class AssistantConfig(
     val orbStyle: String = "Classic",
     val homeCharacter: String = "original",
     val reduceMotion: Boolean = false,
-    @ServerTimestamp val createdAt: Timestamp? = null,
-    @ServerTimestamp val updatedAt: Timestamp? = null
+    val updatedAtMillis: Long = System.currentTimeMillis()
 ) {
     companion object {
         const val DEFAULT_PART_ONE_CORE_PROMPT =

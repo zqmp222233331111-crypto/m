@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -348,7 +347,7 @@ fun ChatsMemoryScreen(
                         color = liaColors.textPrimary
                     )
                     Text(
-                        text = "Your chat threads and two-part system prompt settings are securely synced to your Google account.",
+                        text = "Your chat threads and two-part system prompt settings are saved privately on this device—no Google account required.",
                         style = MaterialTheme.typography.bodySmall,
                         color = liaColors.textSecondary
                     )
@@ -453,9 +452,7 @@ fun PhoneControlScreen(
 @Composable
 fun AboutScreen(
     config: AssistantConfig,
-    userEmail: String?,
-    onBack: () -> Unit,
-    onSignOut: () -> Unit
+    onBack: () -> Unit
 ) {
     BackHandler { onBack() }
     val liaColors = LocalLiaColors.current
@@ -527,30 +524,18 @@ fun AboutScreen(
             LiaGlassCard {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "Signed-in Account",
+                        text = "Private On-Device Storage",
                         style = MaterialTheme.typography.titleSmall,
                         color = liaColors.textPrimary
                     )
                     Text(
-                        text = userEmail ?: "Google Account",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = liaColors.accentViolet
+                        text = "All conversations, voice preferences, API keys, and your two-part system prompt stay locally on this phone with no account sign-in required.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = liaColors.textSecondary
                     )
-                    Button(
-                        onClick = onSignOut,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = liaColors.dangerRed),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("sign_out_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Sign Out")
-                    }
                 }
             }
         }

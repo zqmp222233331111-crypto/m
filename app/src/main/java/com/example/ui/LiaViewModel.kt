@@ -11,11 +11,10 @@ import com.example.data.AssistantConfig
 import com.example.data.ChatMessage
 import com.example.data.ChatSession
 import com.example.data.LiaAiRepository
-import com.example.data.LiaFirestoreRepository
+import com.example.data.LiaLocalRepository
 import com.example.data.LocalApiKeys
 import com.example.data.LocalKeysStore
 import com.example.data.TwoPartSystemPrompt
-import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
@@ -54,26 +53,22 @@ sealed interface ImageGenState {
 }
 
 class LiaViewModel(
-    private val firestoreRepository: LiaFirestoreRepository,
+    private val localRepository: LiaLocalRepository,
     private val aiRepository: LiaAiRepository,
-    private val localKeysStore: LocalKeysStore,
-    private val currentUserId: String
+    private val localKeysStore: LocalKeysStore
 ) : ViewModel() {
 
-    val assistantConfig: StateFlow<AssistantConfig> = firestoreRepository
-        .observeAssistantConfig(currentUserId)
+    val assistantConfig: StateFlow<AssistantConfig> = localRepository
+        .observeAssistantConfig()
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            Log.w(TAG, "Failed observing assistant config", firestoreError ?: error)
-            emit(AssistantConfig(userId = currentUserId))
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Failed observing assistant config", error)
+            emit(AssistantConfig())
         }
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-            initialValue = AssistantConfig(userId = currentUserId)
+            initialValue = AssistantConfig()
         )
 
     val localApiKeys: StateFlow<LocalApiKeys> = localKeysStore.localKeysFlow
@@ -83,17 +78,13 @@ class LiaViewModel(
             initialValue = LocalApiKeys()
         )
 
-    val chatsState: StateFlow<UiState<List<ChatSession>>> = firestoreRepository
-        .observeChats(currentUserId)
+    val chatsState: StateFlow<UiState<List<ChatSession>>> = localRepository
+        .observeChats()
         .map<List<ChatSession>, UiState<List<ChatSession>>> { UiState.Success(it) }
         .catch { error ->
-            val firestoreError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (firestoreError == null && error is CancellationException) throw error
-            val rootError = firestoreError ?: error
-            Log.w(TAG, "Error observing chat history", rootError)
-            emit(UiState.Error(rootError.localizedMessage ?: "Failed to load chat history."))
+            if (error is CancellationException) throw error
+            Log.w(TAG, "Error observing chat history", error)
+            emit(UiState.Error(error.localizedMessage ?: "Failed to load chat history."))
         }
         .stateIn(
             scope = viewModelScope,
@@ -110,13 +101,10 @@ class LiaViewModel(
             if (chatId.isNullOrBlank()) {
                 flowOf(emptyList())
             } else {
-                firestoreRepository.observeMessages(currentUserId, chatId)
+                localRepository.observeMessages(chatId)
                     .catch { error ->
-                        val firestoreError = generateSequence(error) { it.cause }
-                            .filterIsInstance<FirebaseFirestoreException>()
-                            .firstOrNull()
-                        if (firestoreError == null && error is CancellationException) throw error
-                        Log.w(TAG, "Error observing messages", firestoreError ?: error)
+                        if (error is CancellationException) throw error
+                        Log.w(TAG, "Error observing messages", error)
                         emit(emptyList())
                     }
             }
@@ -175,7 +163,7 @@ class LiaViewModel(
                 val config = assistantConfig.value
                 var chatId = _activeChatId.value
                 if (chatId.isNullOrBlank()) {
-                    val created = firestoreRepository.createChatSession(
+                    val created = localRepository.createChatSession(
                         title = cleanPrompt.take(48),
                         personalityId = config.personalityId,
                         preview = cleanPrompt
@@ -190,7 +178,7 @@ class LiaViewModel(
                 }
 
                 val historySnapshot = activeMessages.value
-                firestoreRepository.appendMessage(
+                localRepository.appendMessage(
                     chatId = chatId,
                     sender = "user",
                     text = cleanPrompt,
@@ -209,7 +197,7 @@ class LiaViewModel(
                 )
 
                 if (fullReply.isNotBlank()) {
-                    firestoreRepository.appendMessage(
+                    localRepository.appendMessage(
                         chatId = chatId,
                         sender = "assistant",
                         text = fullReply,
@@ -274,8 +262,8 @@ class LiaViewModel(
 
     fun updateAssistantConfig(transform: (AssistantConfig) -> AssistantConfig) {
         viewModelScope.launch {
-            val updated = transform(assistantConfig.value.copy(userId = currentUserId))
-            val res = firestoreRepository.saveAssistantConfig(updated)
+            val updated = transform(assistantConfig.value)
+            val res = localRepository.saveAssistantConfig(updated)
             if (res.isFailure) {
                 _statusBanner.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to save setting."
             }
@@ -288,11 +276,10 @@ class LiaViewModel(
     ) {
         viewModelScope.launch {
             val updated = assistantConfig.value.copy(
-                userId = currentUserId,
                 secretPartOneSystemPrompt = partOneCore,
                 secretPartTwoCustomPrompt = partTwoCustom
             )
-            val res = firestoreRepository.saveAssistantConfig(updated)
+            val res = localRepository.saveAssistantConfig(updated)
             _statusBanner.value = if (res.isSuccess) {
                 "Two-part system prompt saved."
             } else {
@@ -344,7 +331,7 @@ class LiaViewModel(
             if (_activeChatId.value == chatId) {
                 _activeChatId.value = null
             }
-            val res = firestoreRepository.deleteChatSession(chatId)
+            val res = localRepository.deleteChatSession(chatId)
             if (res.isFailure) {
                 _statusBanner.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to delete chat."
             }
@@ -354,7 +341,7 @@ class LiaViewModel(
     fun deleteAllChats() {
         viewModelScope.launch {
             _activeChatId.value = null
-            val res = firestoreRepository.deleteAllChats()
+            val res = localRepository.deleteAllChats()
             _statusBanner.value = if (res.isSuccess) {
                 "All saved chats cleared."
             } else {
@@ -365,17 +352,15 @@ class LiaViewModel(
 
     companion object {
         fun provideFactory(
-            firestoreRepository: LiaFirestoreRepository,
+            localRepository: LiaLocalRepository,
             aiRepository: LiaAiRepository,
-            localKeysStore: LocalKeysStore,
-            currentUserId: String
+            localKeysStore: LocalKeysStore
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 LiaViewModel(
-                    firestoreRepository = firestoreRepository,
+                    localRepository = localRepository,
                     aiRepository = aiRepository,
-                    localKeysStore = localKeysStore,
-                    currentUserId = currentUserId
+                    localKeysStore = localKeysStore
                 )
             }
         }
