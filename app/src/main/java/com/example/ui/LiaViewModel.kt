@@ -151,6 +151,12 @@ class LiaViewModel(
         _statusBanner.value = null
     }
 
+    fun clearAiError() {
+        if (_aiStreamState.value is AiStreamState.Error) {
+            _aiStreamState.value = AiStreamState.Idle
+        }
+    }
+
     fun sendMessage(
         prompt: String,
         mode: String = _chatMode.value,
@@ -387,7 +393,8 @@ class LiaViewModel(
             try {
                 val bitmap = aiRepository.generateImageOrSketch(
                     prompt = cleanPrompt,
-                    sourceBitmap = sourceBitmap
+                    sourceBitmap = sourceBitmap,
+                    localKeys = localApiKeys.value
                 )
                 if (bitmap != null) {
                     val label = cleanPrompt.ifBlank { "Sketch transformation" }
@@ -468,21 +475,11 @@ class LiaViewModel(
     fun saveGeminiKey(key: String) {
         viewModelScope.launch {
             localKeysStore.saveGeminiKey(key)
-            _statusBanner.value = "Gemini key saved locally on this device."
-        }
-    }
-
-    fun saveGroqKeys(keys: String) {
-        viewModelScope.launch {
-            localKeysStore.saveGroqKeys(keys)
-            _statusBanner.value = "Groq keys saved locally on this device."
-        }
-    }
-
-    fun saveElevenLabsKey(key: String) {
-        viewModelScope.launch {
-            localKeysStore.saveElevenLabsKey(key)
-            _statusBanner.value = "ElevenLabs key saved locally on this device."
+            _statusBanner.value = if (key.trim().isNotBlank()) {
+                "Gemini API key saved! Ready for live voice, chat & images."
+            } else {
+                "Gemini API key cleared."
+            }
         }
     }
 

@@ -83,6 +83,8 @@ fun VoiceCallScreen(
     isMuted: Boolean,
     isEarpieceMode: Boolean,
     isAccessibilityEnabled: Boolean,
+    hasGeminiKey: Boolean,
+    previewingVoiceName: String?,
     audioLevel: Float,
     partialTranscript: String,
     lastVoiceReply: String,
@@ -364,6 +366,7 @@ fun VoiceCallScreen(
                 val displayMessage = when {
                     aiStreamState is AiStreamState.Error -> aiStreamState.message
                     voiceError != null -> voiceError
+                    !hasGeminiKey -> "Add your free Gemini API key in Settings → Connections for live voice & real Gemini voices."
                     aiStreamState is AiStreamState.Streaming -> aiStreamState.partialText
                     isListening && partialTranscript.isNotBlank() -> "\"$partialTranscript\""
                     lastVoiceReply.isNotBlank() -> lastVoiceReply
@@ -384,12 +387,16 @@ fun VoiceCallScreen(
                             Text(
                                 text = displayMessage,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (aiStreamState is AiStreamState.Error) liaColors.dangerRed else liaColors.textPrimary,
+                                color = when {
+                                    aiStreamState is AiStreamState.Error -> liaColors.dangerRed
+                                    !hasGeminiKey -> liaColors.accentGold
+                                    else -> liaColors.textPrimary
+                                },
                                 maxLines = 4,
                                 overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.Center
                             )
-                            if (aiStreamState is AiStreamState.Error) {
+                            if (aiStreamState is AiStreamState.Error || !hasGeminiKey) {
                                 TextButton(onClick = onOpenConnections) {
                                     Text("Open Connections", color = liaColors.accentViolet)
                                 }
@@ -644,6 +651,8 @@ fun VoiceCallScreen(
         VoiceAndFilterPickerDialog(
             initialVoiceName = config.voiceName,
             initialFilterId = config.voiceFilter,
+            previewingVoiceName = previewingVoiceName,
+            hasGeminiKey = hasGeminiKey,
             onDismiss = {
                 showVoiceFilterPicker = false
                 if (isLiveCallActive) onSetMuted(false)

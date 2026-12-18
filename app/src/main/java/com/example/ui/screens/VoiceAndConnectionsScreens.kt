@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -100,6 +101,7 @@ import com.example.ui.theme.LocalLiaColors
 fun VoiceLanguageScreen(
     config: AssistantConfig,
     localKeys: LocalApiKeys,
+    previewingVoiceName: String?,
     onBack: () -> Unit,
     onOpenPersonality: () -> Unit,
     onPreviewVoice: (VoiceProfile, VoiceFilterProfile) -> Unit,
@@ -201,17 +203,6 @@ fun VoiceLanguageScreen(
                 )
                 HorizontalDivider(color = liaColors.cardBorder.copy(alpha = 0.5f))
                 SettingsRowItem(
-                    title = "ElevenLabs voice",
-                    subtitle = if (localKeys.elevenLabsKey.isNotBlank()) {
-                        "Active - using ElevenLabs key"
-                    } else {
-                        "Off - using Gemini & device voice"
-                    },
-                    icon = Icons.Rounded.RecordVoiceOver,
-                    onClick = { showVoicePicker = true }
-                )
-                HorizontalDivider(color = liaColors.cardBorder.copy(alpha = 0.5f))
-                SettingsRowItem(
                     title = "Speech speed",
                     subtitle = String.format("%.1fx", config.speechSpeed),
                     icon = Icons.Rounded.Speed,
@@ -290,6 +281,8 @@ fun VoiceLanguageScreen(
         VoiceAndFilterPickerDialog(
             initialVoiceName = config.voiceName,
             initialFilterId = config.voiceFilter,
+            previewingVoiceName = previewingVoiceName,
+            hasGeminiKey = localKeys.geminiKey.isNotBlank(),
             onDismiss = { showVoicePicker = false },
             onPreview = onPreviewVoice,
             onConfirm = { chosenVoice, chosenFilter ->
@@ -521,17 +514,13 @@ fun VoiceLanguageScreen(
 fun ConnectionsScreen(
     localKeys: LocalApiKeys,
     onBack: () -> Unit,
-    onSaveGeminiKey: (String) -> Unit,
-    onSaveGroqKeys: (String) -> Unit,
-    onSaveElevenLabsKey: (String) -> Unit
+    onSaveGeminiKey: (String) -> Unit
 ) {
     BackHandler { onBack() }
 
     val liaColors = LocalLiaColors.current
     val context = LocalContext.current
     var geminiInput by remember(localKeys.geminiKey) { mutableStateOf(localKeys.geminiKey) }
-    var groqInput by remember(localKeys.groqKeys) { mutableStateOf(localKeys.groqKeys) }
-    var elevenInput by remember(localKeys.elevenLabsKey) { mutableStateOf(localKeys.elevenLabsKey) }
 
     val openKeyPage: (String) -> Unit = { url ->
         runCatching {
@@ -562,63 +551,26 @@ fun ConnectionsScreen(
             )
 
             Text(
-                text = "LIA talks and chats with built-in AI or your own keys. Any keys you add are stored only on this phone.",
+                text = "One free Gemini API key powers everything in ${"LIA"} — real-time live calls, real Gemini voices, chat, phone control, and image creation. Stored only on this phone.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = liaColors.textSecondary
             )
 
-            // Gemini Key Card
             val hasGeminiKey = localKeys.geminiKey.isNotBlank()
             ConnectionKeyCard(
-                title = "Voice - Gemini key",
-                description = "Powers live voice conversations. (Optional — built-in Gemini AI also works automatically)",
+                title = "Gemini API Key",
+                description = "Paste your free Google AI Studio Gemini API key below. It powers both live voice responses and real Gemini voices.",
                 statusReady = hasGeminiKey,
                 statusText = if (hasGeminiKey) "Ready" else "Add a key",
                 placeholder = "AIza...",
                 value = geminiInput,
                 onValueChange = { geminiInput = it },
-                buttonText = "Save Gemini key",
+                buttonText = if (hasGeminiKey) "Update Gemini key" else "Save Gemini key",
                 linkText = "Get a free key at Google AI Studio",
                 onLinkClick = { openKeyPage("https://aistudio.google.com/apikey") },
                 maskByDefault = hasGeminiKey,
                 testTag = "gemini_key_card",
                 onSave = { onSaveGeminiKey(geminiInput) }
-            )
-
-            // Groq Keys Card
-            val hasGroqKeys = localKeys.groqKeys.isNotBlank()
-            ConnectionKeyCard(
-                title = "Chat - Groq keys",
-                description = "Fast typed replies. Add several keys, separated by commas - they take turns if one is rate limited.",
-                statusReady = hasGroqKeys,
-                statusText = if (hasGroqKeys) "Ready" else "Add a key",
-                placeholder = "gsk_..., gsk_...",
-                value = groqInput,
-                onValueChange = { groqInput = it },
-                buttonText = "Save Groq keys",
-                linkText = "Get a free key at Groq",
-                onLinkClick = { openKeyPage("https://console.groq.com/keys") },
-                maskByDefault = hasGroqKeys,
-                testTag = "groq_key_card",
-                onSave = { onSaveGroqKeys(groqInput) }
-            )
-
-            // ElevenLabs Key Card
-            val hasElevenKey = localKeys.elevenLabsKey.isNotBlank()
-            ConnectionKeyCard(
-                title = "Voice - ElevenLabs key (optional)",
-                description = "Lets LIA speak with an ElevenLabs voice instead of device/Gemini voice.",
-                statusReady = hasElevenKey,
-                statusText = if (hasElevenKey) "Ready" else "Add a key",
-                placeholder = "Paste your ElevenLabs API key",
-                value = elevenInput,
-                onValueChange = { elevenInput = it },
-                buttonText = "Save ElevenLabs key",
-                linkText = "Get a key at ElevenLabs",
-                onLinkClick = { openKeyPage("https://elevenlabs.io/app/settings/api-keys") },
-                maskByDefault = hasElevenKey,
-                testTag = "elevenlabs_key_card",
-                onSave = { onSaveElevenLabsKey(elevenInput) }
             )
         }
     }
@@ -759,6 +711,8 @@ private fun ConnectionKeyCard(
 fun VoiceAndFilterPickerDialog(
     initialVoiceName: String,
     initialFilterId: String,
+    previewingVoiceName: String? = null,
+    hasGeminiKey: Boolean = true,
     onDismiss: () -> Unit,
     onPreview: (VoiceProfile, VoiceFilterProfile) -> Unit,
     onConfirm: (voiceName: String, filterId: String) -> Unit
@@ -782,7 +736,7 @@ fun VoiceAndFilterPickerDialog(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Voice & Cute Filters",
+                    text = "Gemini Voices & Filters",
                     style = MaterialTheme.typography.titleLarge,
                     color = liaColors.textPrimary
                 )
@@ -794,13 +748,17 @@ fun VoiceAndFilterPickerDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Tap any voice or cute filter to hear a live preview right away.",
+                    text = if (hasGeminiKey) {
+                        "Tap any voice or filter to hear the real Gemini voice live."
+                    } else {
+                        "Add your Gemini API key in Connections to preview real Gemini voices (using device fallback until then)."
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = liaColors.textSecondary
+                    color = if (hasGeminiKey) liaColors.textSecondary else liaColors.accentGold
                 )
 
                 Text(
-                    text = "VOICES (TAP TO HEAR)",
+                    text = "GEMINI VOICES (TAP TO HEAR)",
                     style = MaterialTheme.typography.labelSmall,
                     color = liaColors.accentViolet,
                     fontWeight = FontWeight.Bold
@@ -812,6 +770,7 @@ fun VoiceAndFilterPickerDialog(
                 ) {
                     items(VoiceCatalog.voices, key = { it.name }) { profile ->
                         val isSelected = selectedVoice == profile.name
+                        val isLoadingThisVoice = previewingVoiceName == profile.name
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = if (isSelected) liaColors.surfaceElevated else Color.Transparent,
@@ -845,11 +804,19 @@ fun VoiceAndFilterPickerDialog(
                                         }
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = "Preview ${profile.name}",
-                                            tint = if (isSelected) Color.White else liaColors.accentViolet
-                                        )
+                                        if (isLoadingThisVoice) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                color = Color.White,
+                                                strokeWidth = 2.dp
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = "Preview ${profile.name}",
+                                                tint = if (isSelected) Color.White else liaColors.accentViolet
+                                            )
+                                        }
                                     }
                                 }
                                 Spacer(modifier = Modifier.width(12.dp))

@@ -282,15 +282,15 @@ fun SettingsScreen(
             LiaGlassCard(borderColor = liaColors.dangerRed.copy(alpha = 0.45f)) {
                 SettingsRowItem(
                     title = "Setup & Permissions Guide",
-                    subtitle = "Built-in Gemini AI, microphone, and optional keys",
+                    subtitle = "Gemini API key, microphone & phone control",
                     icon = Icons.Rounded.PlayArrow,
                     iconContainerColor = Color(0xFFDC2626),
                     onClick = {
                         infoDialogTitle = "Setup Guide"
                         infoDialogBody =
-                            "1. Built-in Gemini AI works automatically with no API key required.\n" +
-                                "2. Grant Microphone permission when tapping the mic or center orb for real-time voice conversations.\n" +
-                                "3. Optionally add Groq or ElevenLabs keys inside Connections (stored only on this phone)."
+                            "1. Add your free Gemini API key inside Connections (stored privately on this phone).\n" +
+                                "2. Grant Microphone & Phone Control permissions so LIA can talk continuously and control your phone.\n" +
+                                "3. Your single Gemini API key powers live voice, real Gemini voices, chat, and image creation."
                     }
                 )
             }
@@ -298,14 +298,12 @@ fun SettingsScreen(
             // AI SETTINGS
             LiaSectionHeader(title = "AI SETTINGS", subtitle = "Configure your AI assistant")
             LiaGlassCard {
-                val hasOptionalKey = localKeys.geminiKey.isNotBlank() ||
-                    localKeys.groqKeys.isNotBlank() ||
-                    localKeys.elevenLabsKey.isNotBlank()
+                val hasGeminiKey = localKeys.geminiKey.isNotBlank()
                 SettingsRowItem(
                     title = "Connections",
-                    subtitle = "Gemini, Groq & ElevenLabs keys",
+                    subtitle = if (hasGeminiKey) "Gemini API key connected" else "Add your free Gemini API key",
                     icon = Icons.Rounded.Key,
-                    badgeText = if (hasOptionalKey) "Configured" else "Optional",
+                    badgeText = if (hasGeminiKey) "Ready" else "Add key",
                     testTag = "settings_connections_row",
                     onClick = onOpenConnections
                 )

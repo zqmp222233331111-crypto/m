@@ -131,6 +131,7 @@ fun AppContent() {
     val isListening by voiceController.isListening.collectAsStateWithLifecycle()
     val isSpeechDetected by voiceController.isSpeechDetected.collectAsStateWithLifecycle()
     val isSpeaking by voiceController.isSpeaking.collectAsStateWithLifecycle()
+    val previewingVoiceName by voiceController.previewingVoiceName.collectAsStateWithLifecycle()
     val isLiveCallActive by voiceController.isLiveCallActive.collectAsStateWithLifecycle()
     val isCallMuted by voiceController.isCallMuted.collectAsStateWithLifecycle()
     val isEarpieceMode by voiceController.isEarpieceMode.collectAsStateWithLifecycle()
@@ -140,7 +141,7 @@ fun AppContent() {
     val isAccessibilityEnabled by LiaAccessibilityService.isConnectedFlow.collectAsStateWithLifecycle()
 
     val latestConfig by rememberUpdatedState(config)
-    val latestElevenLabsKey by rememberUpdatedState(localKeys.elevenLabsKey)
+    val latestGeminiKey by rememberUpdatedState(localKeys.geminiKey)
 
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -157,7 +158,7 @@ fun AppContent() {
                 voiceController.speak(
                     text = reply,
                     config = latestConfig,
-                    elevenLabsKey = latestElevenLabsKey,
+                    geminiKey = latestGeminiKey,
                     scope = scope
                 )
             },
@@ -172,21 +173,22 @@ fun AppContent() {
                     spokenError.contains("model", ignoreCase = true) ||
                     spokenError.contains("key", ignoreCase = true)
                 ) {
-                    "Please check your AI connection settings."
+                    "Please add or check your Gemini API key in Connections."
                 } else {
                     spokenError
                 }
                 voiceController.speak(
                     text = shortSpeech,
                     config = latestConfig,
-                    elevenLabsKey = "",
-                    scope = null
+                    geminiKey = latestGeminiKey,
+                    scope = scope
                 )
             }
         )
     }
 
     val startContinuousLiveCall: () -> Unit = {
+        viewModel.clearAiError()
         voiceController.startLiveCall(latestConfig.language, handleVoiceAudioTurn)
     }
 
@@ -323,7 +325,7 @@ fun AppContent() {
                                 voiceController.speak(
                                     text = text,
                                     config = config,
-                                    elevenLabsKey = localKeys.elevenLabsKey,
+                                    geminiKey = localKeys.geminiKey,
                                     scope = scope
                                 )
                             },
@@ -371,6 +373,8 @@ fun AppContent() {
                             isMuted = isCallMuted,
                             isEarpieceMode = isEarpieceMode,
                             isAccessibilityEnabled = isAccessibilityEnabled,
+                            hasGeminiKey = localKeys.geminiKey.isNotBlank(),
+                            previewingVoiceName = previewingVoiceName,
                             audioLevel = audioLevel,
                             partialTranscript = partialTranscript,
                             lastVoiceReply = lastVoiceReply,
@@ -378,7 +382,10 @@ fun AppContent() {
                             voiceError = voiceError,
                             onStartLiveCall = startContinuousLiveCall,
                             onSetMuted = { muted -> voiceController.setCallMuted(muted) },
-                            onInterruptAndListen = { voiceController.interruptAndListen() },
+                            onInterruptAndListen = {
+                                viewModel.clearAiError()
+                                voiceController.interruptAndListen()
+                            },
                             onToggleEarpiece = { voiceController.toggleEarpieceMode() },
                             onOpenPermissionsWizard = { navController.navigate(LiaRoutes.PERMISSIONS_SETUP) },
                             onOpenConnections = { navController.navigate(LiaRoutes.CONNECTIONS) },
@@ -389,7 +396,13 @@ fun AppContent() {
                                 viewModel.saveCustomModeProfile(name, rel, desc)
                             },
                             onPreviewVoice = { profile, filter ->
-                                voiceController.previewVoice(profile, filter, config.speechSpeed.toFloat())
+                                voiceController.previewVoice(
+                                    profile = profile,
+                                    filter = filter,
+                                    speechSpeed = config.speechSpeed.toFloat(),
+                                    geminiKey = localKeys.geminiKey,
+                                    scope = scope
+                                )
                             },
                             onSelectVoiceAndFilter = { chosenVoice, chosenFilter ->
                                 viewModel.updateAssistantConfig {
@@ -423,9 +436,7 @@ fun AppContent() {
                         ConnectionsScreen(
                             localKeys = localKeys,
                             onBack = { navController.popBackStack() },
-                            onSaveGeminiKey = { viewModel.saveGeminiKey(it) },
-                            onSaveGroqKeys = { viewModel.saveGroqKeys(it) },
-                            onSaveElevenLabsKey = { viewModel.saveElevenLabsKey(it) }
+                            onSaveGeminiKey = { viewModel.saveGeminiKey(it) }
                         )
                     }
 
@@ -433,10 +444,17 @@ fun AppContent() {
                         VoiceLanguageScreen(
                             config = config,
                             localKeys = localKeys,
+                            previewingVoiceName = previewingVoiceName,
                             onBack = { navController.popBackStack() },
                             onOpenPersonality = { navController.navigate(LiaRoutes.PERSONALITY) },
                             onPreviewVoice = { profile, filter ->
-                                voiceController.previewVoice(profile, filter, config.speechSpeed.toFloat())
+                                voiceController.previewVoice(
+                                    profile = profile,
+                                    filter = filter,
+                                    speechSpeed = config.speechSpeed.toFloat(),
+                                    geminiKey = localKeys.geminiKey,
+                                    scope = scope
+                                )
                             },
                             onUpdateConfig = { transform -> viewModel.updateAssistantConfig(transform) }
                         )

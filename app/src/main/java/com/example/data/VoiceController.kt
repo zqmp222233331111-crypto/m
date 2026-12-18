@@ -20,22 +20,17 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.sqrt
@@ -43,9 +38,9 @@ import kotlin.math.sqrt
 private const val TAG = "VoiceController"
 private const val SAMPLE_RATE_HZ = 16_000
 private const val FRAME_SAMPLES = 320 // 20 ms per frame at 16 kHz
-private const val PRE_ROLL_FRAMES = 18 // 360 ms pre-roll so initial syllables aren't clipped
-private const val SILENCE_STOP_FRAMES = 44 // ~880 ms of silence ends an utterance
-private const val MIN_SPEECH_FRAMES = 14 // ~280 ms minimum speech duration
+private const val PRE_ROLL_FRAMES = 20 // 400 ms pre-roll so initial syllables aren't clipped
+private const val SILENCE_STOP_FRAMES = 36 // ~720 ms of silence ends an utterance
+private const val MIN_ACTIVE_VOICE_FRAMES = 7 // ~140 ms actual voiced speech minimum
 private const val MAX_UTTERANCE_FRAMES = 750 // 15 seconds max per utterance
 
 class VoiceController(context: Context) {
@@ -53,11 +48,14 @@ class VoiceController(context: Context) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val geminiVoiceClient = GeminiVoiceClient()
 
     private var textToSpeech: TextToSpeech? = null
     private var ttsReady = false
-    private var pendingSpeech: Triple<String, AssistantConfig, String>? = null
+    private var pendingSpeech: Pair<String, AssistantConfig>? = null
     private var mediaPlayer: MediaPlayer? = null
+    private var activeSpeakJob: Job? = null
+    private var activePreviewJob: Job? = null
 
     private var activeCallLanguage: String = "Auto"
     private var activeAudioCallback: ((ByteArray) -> Unit)? = null
@@ -67,13 +65,6 @@ class VoiceController(context: Context) {
     private val vadRunning = AtomicBoolean(false)
     private var vadThread: Thread? = null
 
-    private val httpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .build()
-    }
-
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
 
@@ -82,6 +73,9 @@ class VoiceController(context: Context) {
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    private val _previewingVoiceName = MutableStateFlow<String?>(null)
+    val previewingVoiceName: StateFlow<String?> = _previewingVoiceName.asStateFlow()
 
     private val _isLiveCallActive = MutableStateFlow(false)
     val isLiveCallActive: StateFlow<Boolean> = _isLiveCallActive.asStateFlow()
@@ -119,12 +113,12 @@ class VoiceController(context: Context) {
                         onSpeechFinished()
                     }
                 })
-                pendingSpeech?.let { (queuedText, queuedConfig, _) ->
+                pendingSpeech?.let { (queuedText, queuedConfig) ->
                     pendingSpeech = null
-                    mainHandler.post { speakWithSystemTts(queuedText, queuedConfig) }
+                    mainHandler.post { speakWithSystemTtsFallback(queuedText, queuedConfig) }
                 }
             } else {
-                Log.e(TAG, "TextToSpeech init failed with status=$status")
+                Log.e(TAG, "Fallback TextToSpeech init failed with status=$status")
             }
         }
     }
@@ -165,6 +159,7 @@ class VoiceController(context: Context) {
             stopSpeakingInternal()
             isAwaitingAiReply = false
             _isCallMuted.value = false
+            _voiceError.value = null
             if (_isLiveCallActive.value) {
                 startSilentVadLoop()
             }
@@ -178,6 +173,7 @@ class VoiceController(context: Context) {
             isAwaitingAiReply = false
             activeAudioCallback = null
             _partialTranscript.value = ""
+            _voiceError.value = null
             cancelPendingRestart()
             stopVadLoop()
             stopSpeakingInternal()
@@ -191,7 +187,7 @@ class VoiceController(context: Context) {
         stopVadLoop()
     }
 
-    fun resumeLiveCallIfNeeded(delayMs: Long = 350L) {
+    fun resumeLiveCallIfNeeded(delayMs: Long = 300L) {
         isAwaitingAiReply = false
         scheduleCallRestart(delayMs)
     }
@@ -243,39 +239,39 @@ class VoiceController(context: Context) {
 
                 var calibrationFrames = 0
                 var noiseAccumulator = 0.0
-                var noiseFloor = 260.0
+                var noiseFloor = 140.0
 
                 var speechActive = false
                 var consecutiveLoudFrames = 0
                 var silenceFramesAfterSpeech = 0
-                var speechFramesCount = 0
+                var totalSpeechWindowFrames = 0
+                var voicedFramesCount = 0
 
                 while (vadRunning.get() && _isLiveCallActive.value && !_isCallMuted.value) {
                     val read = recorder.read(frameBuffer, 0, FRAME_SAMPLES)
                     if (read <= 0) continue
 
                     val rms = computeRms(frameBuffer, read)
-                    val level = ((rms - 120.0) / 2600.0).toFloat().coerceIn(0f, 1f)
+                    val level = ((rms - 60.0) / 1800.0).toFloat().coerceIn(0f, 1f)
                     _audioLevel.value = level
 
-                    if (calibrationFrames < 18) {
+                    if (calibrationFrames < 14) {
                         noiseAccumulator += rms
                         calibrationFrames += 1
-                        if (calibrationFrames == 18) {
-                            noiseFloor = (noiseAccumulator / 18.0).coerceIn(140.0, 900.0)
+                        if (calibrationFrames == 14) {
+                            noiseFloor = (noiseAccumulator / 14.0).coerceIn(60.0, 650.0)
                         }
                         if (preRoll.size >= PRE_ROLL_FRAMES) preRoll.removeFirst()
                         preRoll.addLast(frameBuffer.copyOf(read))
                         continue
                     }
 
-                    val speechThreshold = (noiseFloor * 2.5).coerceIn(480.0, 1800.0)
+                    val speechThreshold = (noiseFloor * 2.1).coerceIn(200.0, 1400.0)
                     val isLoud = rms >= speechThreshold
 
                     if (!speechActive) {
-                        // Slowly adapt baseline noise floor while quiet
                         if (!isLoud) {
-                            noiseFloor = (noiseFloor * 0.96 + rms * 0.04).coerceIn(140.0, 900.0)
+                            noiseFloor = (noiseFloor * 0.95 + rms * 0.05).coerceIn(60.0, 650.0)
                             consecutiveLoudFrames = 0
                         } else {
                             consecutiveLoudFrames += 1
@@ -288,7 +284,8 @@ class VoiceController(context: Context) {
                             speechActive = true
                             _isSpeechDetected.value = true
                             silenceFramesAfterSpeech = 0
-                            speechFramesCount = consecutiveLoudFrames
+                            totalSpeechWindowFrames = consecutiveLoudFrames
+                            voicedFramesCount = consecutiveLoudFrames
                             capturedPcm.reset()
                             while (preRoll.isNotEmpty()) {
                                 writeShortsLittleEndian(capturedPcm, preRoll.removeFirst())
@@ -296,19 +293,20 @@ class VoiceController(context: Context) {
                         }
                     } else {
                         writeShortsLittleEndian(capturedPcm, frameBuffer, read)
-                        speechFramesCount += 1
+                        totalSpeechWindowFrames += 1
 
                         if (isLoud) {
                             silenceFramesAfterSpeech = 0
+                            voicedFramesCount += 1
                         } else {
                             silenceFramesAfterSpeech += 1
                         }
 
                         val endedBySilence = silenceFramesAfterSpeech >= SILENCE_STOP_FRAMES
-                        val reachedMaxLength = speechFramesCount >= MAX_UTTERANCE_FRAMES
+                        val reachedMaxLength = totalSpeechWindowFrames >= MAX_UTTERANCE_FRAMES
 
                         if (endedBySilence || reachedMaxLength) {
-                            if (speechFramesCount >= MIN_SPEECH_FRAMES) {
+                            if (voicedFramesCount >= MIN_ACTIVE_VOICE_FRAMES) {
                                 val wavBytes = wrapPcmAsWav(capturedPcm.toByteArray(), SAMPLE_RATE_HZ)
                                 vadRunning.set(false)
                                 _isListening.value = false
@@ -320,12 +318,12 @@ class VoiceController(context: Context) {
                                 }
                                 break
                             } else {
-                                // Ignore short accidental clicks/taps and keep listening silently
                                 speechActive = false
                                 _isSpeechDetected.value = false
                                 consecutiveLoudFrames = 0
                                 silenceFramesAfterSpeech = 0
-                                speechFramesCount = 0
+                                totalSpeechWindowFrames = 0
+                                voicedFramesCount = 0
                                 capturedPcm.reset()
                             }
                         }
@@ -354,9 +352,11 @@ class VoiceController(context: Context) {
     }
 
     private fun createAudioRecord(bufferSizeBytes: Int): AudioRecord? {
+        // VOICE_RECOGNITION and MIC capture natural speech levels cleanly on Samsung/Android phones
         val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            MediaRecorder.AudioSource.MIC
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
         )
         for (source in sources) {
             try {
@@ -407,19 +407,19 @@ class VoiceController(context: Context) {
 
     private fun wrapPcmAsWav(pcmData: ByteArray, sampleRate: Int): ByteArray {
         val totalDataLen = pcmData.size + 36
-        val byteRate = sampleRate * 2 // 16-bit mono
+        val byteRate = sampleRate * 2
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray(Charsets.US_ASCII))
             putInt(totalDataLen)
             put("WAVE".toByteArray(Charsets.US_ASCII))
             put("fmt ".toByteArray(Charsets.US_ASCII))
-            putInt(16) // PCM chunk size
-            putShort(1) // PCM format
-            putShort(1) // Mono
+            putInt(16)
+            putShort(1)
+            putShort(1)
             putInt(sampleRate)
             putInt(byteRate)
-            putShort(2) // Block align
-            putShort(16) // Bits per sample
+            putShort(2)
+            putShort(16)
             put("data".toByteArray(Charsets.US_ASCII))
             putInt(pcmData.size)
         }.array()
@@ -450,14 +450,14 @@ class VoiceController(context: Context) {
         _isSpeaking.value = false
         isAwaitingAiReply = false
         if (_isLiveCallActive.value && !_isCallMuted.value) {
-            scheduleCallRestart(280L)
+            scheduleCallRestart(260L)
         }
     }
 
     fun speak(
         text: String,
         config: AssistantConfig,
-        elevenLabsKey: String = "",
+        geminiKey: String = "",
         scope: CoroutineScope? = null
     ) {
         val cleanText = text.replace(Regex("[*#`_]"), "").trim()
@@ -470,70 +470,120 @@ class VoiceController(context: Context) {
             stopVadLoop()
         }
 
-        if (elevenLabsKey.isNotBlank() && scope != null) {
-            scope.launch(Dispatchers.IO) {
-                val played = tryElevenLabsTts(cleanText, elevenLabsKey, config)
-                if (!played) {
-                    mainHandler.post { speakWithSystemTts(cleanText, config) }
+        activeSpeakJob?.cancel()
+        if (geminiKey.isNotBlank() && scope != null) {
+            activeSpeakJob = scope.launch {
+                val wavBytes = geminiVoiceClient.synthesizeSpeechWav(
+                    text = cleanText.take(1200),
+                    voiceName = config.voiceName,
+                    apiKey = geminiKey,
+                    usePreviewCache = false
+                )
+                if (wavBytes != null) {
+                    playWavBytes(
+                        wavBytes = wavBytes,
+                        volume = (config.voiceVolume / 100f).coerceIn(0.15f, 1f),
+                        filter = VoiceFilterCatalog.findById(config.voiceFilter),
+                        speechSpeed = config.speechSpeed.toFloat(),
+                        onCompleted = { onSpeechFinished() }
+                    )
+                } else {
+                    mainHandler.post { speakWithSystemTtsFallback(cleanText, config) }
                 }
             }
             return
         }
-        mainHandler.post { speakWithSystemTts(cleanText, config) }
+        mainHandler.post { speakWithSystemTtsFallback(cleanText, config) }
     }
 
-    private fun tryElevenLabsTts(text: String, apiKey: String, config: AssistantConfig): Boolean {
-        return try {
-            val voiceId = "21m00Tcm4TlvDq8ikWAM"
-            val payload = JSONObject()
-                .put("text", text.take(1200))
-                .put("model_id", "eleven_multilingual_v2")
-                .toString()
-            val req = Request.Builder()
-                .url("https://api.elevenlabs.io/v1/text-to-speech/$voiceId")
-                .addHeader("xi-api-key", apiKey.trim())
-                .addHeader("Content-Type", "application/json")
-                .post(payload.toRequestBody("application/json".toMediaType()))
-                .build()
+    fun previewVoice(
+        profile: VoiceProfile,
+        filter: VoiceFilterProfile = VoiceFilterCatalog.findById("natural"),
+        speechSpeed: Float = 1.0f,
+        geminiKey: String = "",
+        scope: CoroutineScope? = null
+    ) {
+        activePreviewJob?.cancel()
+        stopSpeakingInternal()
 
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return false
-                val bytes = resp.body?.bytes() ?: return false
-                val tempFile = File.createTempFile("lia_tts_", ".mp3", appContext.cacheDir)
-                tempFile.writeBytes(bytes)
-                val vol = (config.voiceVolume / 100f).coerceIn(0f, 1f)
-                val filter = VoiceFilterCatalog.findById(config.voiceFilter)
+        val sample = if (filter.id == "natural") {
+            profile.samplePhrase
+        } else {
+            "${profile.samplePhrase} ${filter.previewLine}"
+        }
+
+        if (geminiKey.isNotBlank() && scope != null) {
+            _previewingVoiceName.value = profile.name
+            activePreviewJob = scope.launch {
+                try {
+                    val wavBytes = geminiVoiceClient.synthesizeSpeechWav(
+                        text = sample,
+                        voiceName = profile.name,
+                        apiKey = geminiKey,
+                        usePreviewCache = true
+                    )
+                    if (wavBytes != null) {
+                        playWavBytes(
+                            wavBytes = wavBytes,
+                            volume = 1f,
+                            filter = filter,
+                            speechSpeed = speechSpeed,
+                            onCompleted = { _isSpeaking.value = false }
+                        )
+                    } else {
+                        mainHandler.post { previewSystemTtsFallback(sample, profile, filter, speechSpeed) }
+                    }
+                } finally {
+                    _previewingVoiceName.value = null
+                }
+            }
+            return
+        }
+
+        mainHandler.post { previewSystemTtsFallback(sample, profile, filter, speechSpeed) }
+    }
+
+    private fun playWavBytes(
+        wavBytes: ByteArray,
+        volume: Float,
+        filter: VoiceFilterProfile,
+        speechSpeed: Float,
+        onCompleted: () -> Unit
+    ) {
+        mainHandler.post {
+            try {
+                val tempFile = File.createTempFile("lia_gemini_", ".wav", appContext.cacheDir)
+                tempFile.writeBytes(wavBytes)
                 val earpiece = _isEarpieceMode.value
                 applyAudioRouting(earpiece)
                 mediaPlayer?.release()
                 mediaPlayer = MediaPlayer().apply {
                     setAudioAttributes(buildSpeechAudioAttributes(earpiece))
                     setDataSource(tempFile.absolutePath)
-                    setVolume(vol, vol)
+                    setVolume(volume, volume)
                     setOnCompletionListener {
                         tempFile.delete()
-                        onSpeechFinished()
+                        onCompleted()
                     }
                     setOnErrorListener { _, _, _ ->
                         tempFile.delete()
-                        onSpeechFinished()
+                        onCompleted()
                         true
                     }
                     prepare()
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         playbackParams = android.media.PlaybackParams().apply {
-                            pitch = filter.pitchMultiplier.coerceIn(0.65f, 1.65f)
-                            speed = (config.speechSpeed.toFloat() * filter.rateMultiplier).coerceIn(0.6f, 1.85f)
+                            pitch = filter.pitchMultiplier.coerceIn(0.75f, 1.45f)
+                            speed = (speechSpeed * filter.rateMultiplier).coerceIn(0.65f, 1.75f)
                         }
                     }
                     _isSpeaking.value = true
                     start()
                 }
-                true
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed playing Gemini WAV audio", e)
+                onCompleted()
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "ElevenLabs TTS failed, falling back to device TTS", e)
-            false
         }
     }
 
@@ -607,9 +657,9 @@ class VoiceController(context: Context) {
         }
     }
 
-    private fun speakWithSystemTts(text: String, config: AssistantConfig) {
+    private fun speakWithSystemTtsFallback(text: String, config: AssistantConfig) {
         if (!ttsReady) {
-            pendingSpeech = Triple(text, config, "")
+            pendingSpeech = text to config
             return
         }
         val earpiece = _isEarpieceMode.value
@@ -621,9 +671,9 @@ class VoiceController(context: Context) {
         if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
             textToSpeech?.language = Locale.US
         }
-        val combinedPitch = (profile.pitch * filter.pitchMultiplier).coerceIn(0.6f, 1.95f)
+        val combinedPitch = (profile.pitch * filter.pitchMultiplier).coerceIn(0.6f, 1.85f)
         val combinedRate = (config.speechSpeed.toFloat() * profile.rateMultiplier * filter.rateMultiplier)
-            .coerceIn(0.55f, 2.2f)
+            .coerceIn(0.55f, 2.0f)
         textToSpeech?.setPitch(combinedPitch)
         textToSpeech?.setSpeechRate(combinedRate)
 
@@ -634,31 +684,27 @@ class VoiceController(context: Context) {
         }
         val result = textToSpeech?.speak(text, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString())
         if (result == TextToSpeech.ERROR) {
-            Log.e(TAG, "TextToSpeech.speak returned ERROR")
+            Log.e(TAG, "Fallback TextToSpeech.speak returned ERROR")
             onSpeechFinished()
         } else {
             _isSpeaking.value = true
         }
     }
 
-    fun previewVoice(
+    private fun previewSystemTtsFallback(
+        sample: String,
         profile: VoiceProfile,
-        filter: VoiceFilterProfile = VoiceFilterCatalog.findById("natural"),
-        speechSpeed: Float = 1.0f
+        filter: VoiceFilterProfile,
+        speechSpeed: Float
     ) {
         if (!ttsReady) return
         val earpiece = _isEarpieceMode.value
         applyAudioRouting(earpiece)
         textToSpeech?.language = Locale.US
-        val combinedPitch = (profile.pitch * filter.pitchMultiplier).coerceIn(0.6f, 1.95f)
-        val combinedRate = (speechSpeed * profile.rateMultiplier * filter.rateMultiplier).coerceIn(0.55f, 2.2f)
+        val combinedPitch = (profile.pitch * filter.pitchMultiplier).coerceIn(0.6f, 1.85f)
+        val combinedRate = (speechSpeed * profile.rateMultiplier * filter.rateMultiplier).coerceIn(0.55f, 2.0f)
         textToSpeech?.setPitch(combinedPitch)
         textToSpeech?.setSpeechRate(combinedRate)
-        val sample = if (filter.id == "natural") {
-            profile.samplePhrase
-        } else {
-            "${profile.name} with ${filter.title}: ${filter.previewLine}"
-        }
         val streamType = if (earpiece) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, streamType)
@@ -668,6 +714,9 @@ class VoiceController(context: Context) {
 
     fun stopSpeaking() {
         mainHandler.post {
+            activeSpeakJob?.cancel()
+            activePreviewJob?.cancel()
+            _previewingVoiceName.value = null
             stopSpeakingInternal()
         }
     }
@@ -685,6 +734,8 @@ class VoiceController(context: Context) {
 
     fun release() {
         cancelPendingRestart()
+        activeSpeakJob?.cancel()
+        activePreviewJob?.cancel()
         _isLiveCallActive.value = false
         _isCallMuted.value = false
         activeAudioCallback = null

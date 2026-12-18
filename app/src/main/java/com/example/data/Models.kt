@@ -171,19 +171,19 @@ object VoiceFilterCatalog {
         VoiceFilterProfile(
             id = "natural",
             title = "Natural",
-            subtitle = "Pure & balanced original voice",
+            subtitle = "Pure & balanced Gemini voice",
             badge = "Pure",
             pitchMultiplier = 1.00f,
             rateMultiplier = 1.00f,
-            previewLine = "This is my natural, crystal clear voice."
+            previewLine = "This is my natural Gemini voice."
         ),
         VoiceFilterProfile(
             id = "cute_kawaii",
             title = "Cute Kawaii",
             subtitle = "Sweet, bubbly & extra adorable",
             badge = "Cute",
-            pitchMultiplier = 1.28f,
-            rateMultiplier = 1.06f,
+            pitchMultiplier = 1.14f,
+            rateMultiplier = 1.04f,
             previewLine = "Yay! Talking with you in my super cute kawaii voice!"
         ),
         VoiceFilterProfile(
@@ -191,8 +191,8 @@ object VoiceFilterCatalog {
             title = "Sweet Angel",
             subtitle = "Soft, gentle & angelic warmth",
             badge = "Sweet",
-            pitchMultiplier = 1.18f,
-            rateMultiplier = 0.94f,
+            pitchMultiplier = 1.08f,
+            rateMultiplier = 0.96f,
             previewLine = "Hello sweetheart, I'm always right here with a soft smile."
         ),
         VoiceFilterProfile(
@@ -200,8 +200,8 @@ object VoiceFilterCatalog {
             title = "Anime Chibi",
             subtitle = "Playful high-pitched chibi charm",
             badge = "Chibi",
-            pitchMultiplier = 1.38f,
-            rateMultiplier = 1.10f,
+            pitchMultiplier = 1.20f,
+            rateMultiplier = 1.06f,
             previewLine = "Hehe! Ready for a fun little adventure together!"
         ),
         VoiceFilterProfile(
@@ -209,8 +209,8 @@ object VoiceFilterCatalog {
             title = "Honey Doll",
             subtitle = "Silky, sugary & dreamy sweet",
             badge = "Honey",
-            pitchMultiplier = 1.22f,
-            rateMultiplier = 0.96f,
+            pitchMultiplier = 1.11f,
+            rateMultiplier = 0.97f,
             previewLine = "Everything sounds sweeter when we talk together."
         ),
         VoiceFilterProfile(
@@ -218,8 +218,8 @@ object VoiceFilterCatalog {
             title = "Soft Whisper",
             subtitle = "Cozy, calm & soothing closeness",
             badge = "Cozy",
-            pitchMultiplier = 1.08f,
-            rateMultiplier = 0.85f,
+            pitchMultiplier = 1.03f,
+            rateMultiplier = 0.90f,
             previewLine = "Just relax, take a deep breath, and tell me anything."
         ),
         VoiceFilterProfile(
@@ -227,8 +227,8 @@ object VoiceFilterCatalog {
             title = "Fluffy Cloud",
             subtitle = "Tiny, cheerful & super sweet",
             badge = "Fluffy",
-            pitchMultiplier = 1.44f,
-            rateMultiplier = 1.03f,
+            pitchMultiplier = 1.24f,
+            rateMultiplier = 1.02f,
             previewLine = "Hi hi! I'm as light and fluffy as a little cloud!"
         ),
         VoiceFilterProfile(
@@ -236,8 +236,8 @@ object VoiceFilterCatalog {
             title = "Velvet Heart",
             subtitle = "Warm, romantic & smooth silk",
             badge = "Warm",
-            pitchMultiplier = 0.92f,
-            rateMultiplier = 0.95f,
+            pitchMultiplier = 0.94f,
+            rateMultiplier = 0.96f,
             previewLine = "Hey there, I'm listening closely to every word you say."
         )
     )

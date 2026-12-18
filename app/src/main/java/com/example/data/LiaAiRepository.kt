@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
 import com.google.firebase.Firebase
@@ -26,12 +27,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "LiaAiRepository"
@@ -74,8 +75,6 @@ class LiaAiRepository(context: Context) {
             .readTimeout(35, TimeUnit.SECONDS)
             .build()
     }
-
-    private var groqKeyIndex = 0
 
     @Volatile
     private var cachedRestModelId: String? = null
@@ -261,23 +260,8 @@ class LiaAiRepository(context: Context) {
     ): String {
         val systemPrompt = buildTwoPartSystemPrompt(config, mode, deviceControlStatus).combinedInstruction
         val personalGeminiKey = localKeys.geminiKey.trim()
-        val groqKeyList = parseGroqKeys(localKeys.groqKeys)
 
-        // 1. Optional BYOK Groq path for fast typed chat if user saved Groq keys
-        if (mode != "voice" && groqKeyList.isNotEmpty() && personalGeminiKey.isBlank()) {
-            val groqReply = tryGroqChatWithRotation(
-                keys = groqKeyList,
-                systemPrompt = systemPrompt,
-                historyMessages = historyMessages,
-                userPrompt = userPrompt
-            )
-            if (!groqReply.isNullOrBlank()) {
-                onChunk(groqReply)
-                return groqReply
-            }
-        }
-
-        // 2. User-provided Gemini API key in Connections
+        // 1. User-provided Gemini API key in Connections
         if (personalGeminiKey.isNotBlank()) {
             val preferredModel = resolveFirebaseModelPair(config.voiceModel).first
             val restResult = callDirectGeminiRest(
@@ -292,13 +276,6 @@ class LiaAiRepository(context: Context) {
                 onChunk(restResult.text)
                 return restResult.text
             }
-            if (groqKeyList.isNotEmpty()) {
-                val groqReply = tryGroqChatWithRotation(groqKeyList, systemPrompt, historyMessages, userPrompt)
-                if (!groqReply.isNullOrBlank()) {
-                    onChunk(groqReply)
-                    return groqReply
-                }
-            }
             if (!isFirebaseInitialized()) {
                 throw IllegalStateException(
                     restResult.errorMessage ?: "Gemini API key request failed. Check your key in Connections."
@@ -306,17 +283,10 @@ class LiaAiRepository(context: Context) {
             }
         }
 
-        // 3. Built-in Firebase AI Logic (only when FirebaseApp is initialized)
+        // 2. Built-in Firebase AI Logic (when initialized)
         if (!isFirebaseInitialized()) {
-            if (groqKeyList.isNotEmpty()) {
-                val groqReply = tryGroqChatWithRotation(groqKeyList, systemPrompt, historyMessages, userPrompt)
-                if (!groqReply.isNullOrBlank()) {
-                    onChunk(groqReply)
-                    return groqReply
-                }
-            }
             throw IllegalStateException(
-                "Add a free Gemini or Groq key in Settings → Connections to start chatting."
+                "Add your free Gemini API key in Settings → Connections to start chatting."
             )
         }
 
@@ -349,14 +319,7 @@ class LiaAiRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (groqKeyList.isNotEmpty()) {
-                val groqReply = tryGroqChatWithRotation(groqKeyList, systemPrompt, historyMessages, userPrompt)
-                if (!groqReply.isNullOrBlank()) {
-                    onChunk(groqReply)
-                    return groqReply
-                }
-            }
-            throw mapFriendlyAiException(e, personalGeminiKey, groqKeyList)
+            throw mapFriendlyAiException(e, personalGeminiKey)
         }
     }
 
@@ -370,9 +333,8 @@ class LiaAiRepository(context: Context) {
     ): VoiceAudioAiResult {
         val systemPrompt = buildTwoPartSystemPrompt(config, "voice", deviceControlStatus).combinedInstruction
         val personalGeminiKey = localKeys.geminiKey.trim()
-        val groqKeyList = parseGroqKeys(localKeys.groqKeys)
-        val audioDirective = "Listen carefully to the user's spoken audio and reply naturally. " +
-            "If the audio is only silence or background noise with no intelligible speech, respond with exactly [[NO_SPEECH]]."
+        val audioDirective = "Listen carefully to the user's spoken audio and reply naturally in the same language (Bengali, English, Hindi, etc.). " +
+            "Only reply with [[NO_SPEECH]] if there is completely zero intelligible human speech in the audio."
 
         // 1. User-saved personal Gemini API key (multimodal audio directly!)
         if (personalGeminiKey.isNotBlank()) {
@@ -389,29 +351,17 @@ class LiaAiRepository(context: Context) {
                 onChunk(restResult.text)
                 return VoiceAudioAiResult(userTranscript = "[Voice]", assistantReply = restResult.text)
             }
-            if (!isFirebaseInitialized() && groqKeyList.isEmpty()) {
+            if (!isFirebaseInitialized()) {
                 throw IllegalStateException(
                     restResult.errorMessage ?: "Gemini API key request failed. Check your key in Connections."
                 )
             }
         }
 
-        // 2. Groq Whisper + Chat if user saved Groq keys
-        if (groqKeyList.isNotEmpty()) {
-            val transcript = tryGroqTranscribe(groqKeyList, wavBytes, config.language)
-            if (!transcript.isNullOrBlank()) {
-                val groqReply = tryGroqChatWithRotation(groqKeyList, systemPrompt, historyMessages, transcript)
-                if (!groqReply.isNullOrBlank()) {
-                    onChunk(groqReply)
-                    return VoiceAudioAiResult(userTranscript = transcript, assistantReply = groqReply)
-                }
-            }
-        }
-
-        // 3. Built-in Firebase AI Logic with direct inline audio
+        // 2. Built-in Firebase AI Logic with direct inline audio
         if (!isFirebaseInitialized()) {
             throw IllegalStateException(
-                "Add a free Gemini or Groq key in Settings → Connections to start live voice calls."
+                "Add your free Gemini API key in Settings → Connections to start live voice calls."
             )
         }
 
@@ -450,7 +400,7 @@ class LiaAiRepository(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            throw mapFriendlyAiException(e, personalGeminiKey, groqKeyList)
+            throw mapFriendlyAiException(e, personalGeminiKey)
         }
     }
 
@@ -469,13 +419,9 @@ class LiaAiRepository(context: Context) {
             "gemini-3.5-flash-lite" to ThinkingLevel.MINIMAL
         }
 
-    private fun parseGroqKeys(raw: String): List<String> =
-        raw.split(",").map { it.trim() }.filter { it.startsWith("gsk_") }
-
     private fun mapFriendlyAiException(
         e: Exception,
-        personalGeminiKey: String,
-        groqKeys: List<String>
+        personalGeminiKey: String
     ): Exception {
         val msg = e.message.orEmpty()
         val lower = msg.lowercase()
@@ -483,9 +429,9 @@ class LiaAiRepository(context: Context) {
             "403" in lower ||
             "firebaseapp" in lower ||
             "initializeapp" in lower
-        return if (isInitOrAuth && personalGeminiKey.isBlank() && groqKeys.isEmpty()) {
+        return if (isInitOrAuth && personalGeminiKey.isBlank()) {
             IllegalStateException(
-                "Add a free Gemini or Groq key in Settings → Connections so voice works in this APK."
+                "Add your free Gemini API key in Settings → Connections so voice works."
             )
         } else {
             e
@@ -521,9 +467,9 @@ class LiaAiRepository(context: Context) {
                 if (wavBytes != null && wavBytes.isNotEmpty()) {
                     put(
                         JSONObject().put(
-                            "inline_data",
+                            "inlineData",
                             JSONObject()
-                                .put("mime_type", "audio/wav")
+                                .put("mimeType", "audio/wav")
                                 .put("data", Base64.encodeToString(wavBytes, Base64.NO_WRAP))
                         )
                     )
@@ -534,7 +480,7 @@ class LiaAiRepository(context: Context) {
         }
 
         val payload = JSONObject()
-            .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
             .put("contents", contentsArray)
             .toString()
 
@@ -566,7 +512,6 @@ class LiaAiRepository(context: Context) {
             }
         }
 
-        // Auto-discover active generateContent models from Gemini API if all static IDs failed
         val discovered = discoverAvailableGeminiModels(cleanKey)
             .filterNot { it in candidateModels }
             .take(4)
@@ -690,123 +635,18 @@ class LiaAiRepository(context: Context) {
         }
     }
 
-    private suspend fun tryGroqTranscribe(
-        keys: List<String>,
-        wavBytes: ByteArray,
-        language: String
-    ): String? = withContext(Dispatchers.IO) {
-        val langCode = when (language) {
-            "Bengali" -> "bn"
-            "Hindi" -> "hi"
-            "English" -> "en"
-            "Spanish" -> "es"
-            "French" -> "fr"
-            else -> ""
-        }
-        repeat(keys.size) {
-            val key = keys[groqKeyIndex % keys.size]
-            groqKeyIndex = (groqKeyIndex + 1) % keys.size
-            try {
-                val bodyBuilder = MultipartBody.Builder()
-                    .setType(MultipartBody.FORM)
-                    .addFormDataPart(
-                        "file",
-                        "speech.wav",
-                        wavBytes.toRequestBody("audio/wav".toMediaType())
-                    )
-                    .addFormDataPart("model", "whisper-large-v3-turbo")
-                if (langCode.isNotBlank()) {
-                    bodyBuilder.addFormDataPart("language", langCode)
-                }
-                val req = Request.Builder()
-                    .url("https://api.groq.com/openai/v1/audio/transcriptions")
-                    .addHeader("Authorization", "Bearer $key")
-                    .post(bodyBuilder.build())
-                    .build()
-
-                httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val text = JSONObject(resp.body?.string().orEmpty()).optString("text").trim()
-                        if (text.isNotBlank()) return@withContext text
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Groq Whisper failed", e)
-            }
-        }
-        null
-    }
-
-    private suspend fun tryGroqChatWithRotation(
-        keys: List<String>,
-        systemPrompt: String,
-        historyMessages: List<ChatMessage>,
-        userPrompt: String
-    ): String? = withContext(Dispatchers.IO) {
-        val messagesJson = JSONArray().apply {
-            put(JSONObject().put("role", "system").put("content", systemPrompt))
-            historyMessages.takeLast(10).forEach { msg ->
-                if (msg.text.isNotBlank()) {
-                    put(
-                        JSONObject()
-                            .put("role", if (msg.sender == "assistant") "assistant" else "user")
-                            .put("content", msg.text)
-                    )
-                }
-            }
-            put(JSONObject().put("role", "user").put("content", userPrompt))
-        }
-
-        val bodyJson = JSONObject()
-            .put("model", "llama-3.3-70b-versatile")
-            .put("messages", messagesJson)
-            .put("temperature", 0.7)
-            .toString()
-
-        repeat(keys.size) {
-            val key = keys[groqKeyIndex % keys.size]
-            groqKeyIndex = (groqKeyIndex + 1) % keys.size
-            try {
-                val req = Request.Builder()
-                    .url("https://api.groq.com/openai/v1/chat/completions")
-                    .addHeader("Authorization", "Bearer $key")
-                    .addHeader("Content-Type", "application/json")
-                    .post(bodyJson.toRequestBody("application/json".toMediaType()))
-                    .build()
-
-                httpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val json = JSONObject(resp.body?.string().orEmpty())
-                        val content = json.optJSONArray("choices")
-                            ?.optJSONObject(0)
-                            ?.optJSONObject("message")
-                            ?.optString("content")
-                        if (!content.isNullOrBlank()) return@withContext content
-                    } else if (resp.code == 429) {
-                        Log.w(TAG, "Groq key rate-limited (429), rotating to next key.")
-                    } else {
-                        Log.w(TAG, "Groq HTTP ${resp.code}, falling back.")
-                        return@withContext null
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Groq request failed, falling back", e)
-                return@withContext null
-            }
-        }
-        null
-    }
-
     suspend fun generateImageOrSketch(
         prompt: String,
-        sourceBitmap: Bitmap?
+        sourceBitmap: Bitmap?,
+        localKeys: LocalApiKeys
     ): Bitmap? = withTimeout(IMAGE_TIMEOUT_MS) {
+        val personalGeminiKey = localKeys.geminiKey.trim()
+        if (personalGeminiKey.isNotBlank()) {
+            val restBitmap = generateImageViaGeminiRest(personalGeminiKey, prompt, sourceBitmap)
+            if (restBitmap != null) return@withTimeout restBitmap
+        }
         if (!isFirebaseInitialized()) {
-            throw IllegalStateException("Firebase AI is unavailable in this build for image generation.")
+            throw IllegalStateException("Add your Gemini API key in Settings → Connections to create images.")
         }
         val response = if (sourceBitmap != null) {
             val sketchInstruction = prompt.ifBlank {
@@ -827,5 +667,74 @@ class LiaAiRepository(context: Context) {
             ?.filterIsInstance<ImagePart>()
             ?.firstOrNull()
             ?.image
+    }
+
+    private suspend fun generateImageViaGeminiRest(
+        apiKey: String,
+        prompt: String,
+        sourceBitmap: Bitmap?
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val textPrompt = if (sourceBitmap != null) {
+            prompt.ifBlank { "Transform this photo into an artistic, detailed pencil and ink sketch with clean shading." }
+        } else {
+            prompt
+        }
+        val parts = JSONArray().apply {
+            if (sourceBitmap != null) {
+                val baos = ByteArrayOutputStream()
+                sourceBitmap.compress(Bitmap.CompressFormat.JPEG, 88, baos)
+                put(
+                    JSONObject().put(
+                        "inlineData",
+                        JSONObject()
+                            .put("mimeType", "image/jpeg")
+                            .put("data", Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP))
+                    )
+                )
+            }
+            put(JSONObject().put("text", textPrompt))
+        }
+        val payload = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+            .put("generationConfig", JSONObject().put("responseModalities", JSONArray().put("IMAGE").put("TEXT")))
+            .toString()
+
+        val imageModels = listOf(
+            "gemini-2.5-flash-image",
+            "gemini-3.8-flash-image",
+            "gemini-nano-banana-2.1"
+        )
+        for (modelId in imageModels) {
+            try {
+                val req = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey")
+                    .addHeader("Content-Type", "application/json")
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) continue
+                    val json = JSONObject(resp.body?.string().orEmpty())
+                    val outParts = json.optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                        ?: continue
+                    for (i in 0 until outParts.length()) {
+                        val inline = outParts.optJSONObject(i)?.optJSONObject("inlineData")
+                            ?: outParts.optJSONObject(i)?.optJSONObject("inline_data")
+                            ?: continue
+                        val b64 = inline.optString("data")
+                        if (b64.isNotBlank()) {
+                            val bytes = Base64.decode(b64, Base64.DEFAULT)
+                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            if (bmp != null) return@withContext bmp
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Image REST $modelId failed", e)
+            }
+        }
+        null
     }
 }
